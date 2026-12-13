@@ -1,0 +1,175 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  ADMIN
+  MANAGER
+  EMPLOYEE
+}
+
+enum HireType {
+  EOR
+  EMPLOYEE
+  CONTRACTOR
+}
+
+enum EmployeeStatus {
+  INVITED
+  ONBOARDING
+  ACTIVE
+  OFFBOARDED
+}
+
+enum LeaveKind {
+  VACATION
+  SICK
+  PERSONAL
+  PARENTAL
+}
+
+enum LeaveStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+enum PayrollStatus {
+  OPEN
+  APPROVED
+  PAID
+}
+
+enum InvoiceStatus {
+  DUE
+  PAID
+}
+
+enum DocumentKind {
+  CONTRACT
+  POLICY
+  PAYSLIP
+  TAX
+  OTHER
+}
+
+model User {
+  id           String    @id @default(cuid())
+  email        String    @unique
+  name         String
+  passwordHash String
+  role         Role      @default(EMPLOYEE)
+  employee     Employee? @relation(fields: [employeeId], references: [id], onDelete: SetNull)
+  employeeId   String?   @unique
+  sessions     Session[]
+  createdAt    DateTime  @default(now())
+}
+
+model Session {
+  id        String   @id
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId    String
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  @@index([userId])
+}
+
+model Employee {
+  id             String          @id @default(cuid())
+  name           String
+  email          String          @unique
+  title          String
+  department     String
+  country        String
+  hireType       HireType
+  status         EmployeeStatus  @default(INVITED)
+  startDate      DateTime        @db.Date
+  salaryAmount   Decimal?        @db.Decimal(14, 2)
+  salaryCurrency String?         @db.Char(3)
+  manager        Employee?       @relation("Reports", fields: [managerId], references: [id], onDelete: SetNull)
+  managerId      String?
+  reports        Employee[]      @relation("Reports")
+  user           User?
+  leave          LeaveRequest[]
+  documents      Document[]
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
+}
+
+model LeaveRequest {
+  id         String      @id @default(cuid())
+  employee   Employee    @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  employeeId String
+  kind       LeaveKind
+  startDate  DateTime    @db.Date
+  endDate    DateTime    @db.Date
+  days       Int
+  note       String?
+  status     LeaveStatus @default(PENDING)
+  decidedBy  String?
+  decidedAt  DateTime?
+  createdAt  DateTime    @default(now())
+
+  @@index([status])
+}
+
+model PayrollCycle {
+  id          String        @id @default(cuid())
+  period      String        @unique // YYYY-MM
+  cutoffDate  DateTime      @db.Date
+  payDate     DateTime      @db.Date
+  headcount   Int
+  totalUsd    Decimal       @db.Decimal(14, 2)
+  status      PayrollStatus @default(OPEN)
+  approvedBy  String?
+  approvedAt  DateTime?
+  createdAt   DateTime      @default(now())
+}
+
+model Invoice {
+  id          String        @id @default(cuid())
+  number      String        @unique
+  description String
+  amountUsd   Decimal       @db.Decimal(14, 2)
+  dueDate     DateTime      @db.Date
+  status      InvoiceStatus @default(DUE)
+  paidAt      DateTime?
+  createdAt   DateTime      @default(now())
+}
+
+model Document {
+  id         String       @id @default(cuid())
+  name       String
+  kind       DocumentKind @default(OTHER)
+  mimeType   String
+  size       Int
+  data       Bytes
+  employee   Employee?    @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  employeeId String?
+  uploadedBy String?
+  createdAt  DateTime     @default(now())
+}
+
+model Task {
+  id        String    @id @default(cuid())
+  title     String
+  detail    String
+  href      String
+  dueDate   DateTime? @db.Date
+  done      Boolean   @default(false)
+  createdAt DateTime  @default(now())
+}
+
+model Announcement {
+  id        String   @id @default(cuid())
+  title     String
+  body      String
+  active    Boolean  @default(true)
+  createdAt DateTime @default(now())
+}
