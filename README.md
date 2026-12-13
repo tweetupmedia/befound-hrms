@@ -39,11 +39,11 @@ Sample logins after seeding (password `befound-demo`, or `SEED_PASSWORD` if set)
 
 ## Deploy
 
-Works on Vercel or any Node host. Set `DATABASE_URL` (Neon, Supabase, Vercel Postgres or RDS), run `pnpm exec prisma migrate deploy` once per release, and **don't run the seed in production**. Create the first real admin with:
+**Vercel:** the project builds with `pnpm vercel-build`, which runs `prisma migrate deploy` on production builds when `DATABASE_URL` is set (previews skip migrations unless `MIGRATE_ON_PREVIEW=1`). Add a Postgres database (Vercel → Storage, e.g. Neon or AWS Aurora) and make sure it exposes `DATABASE_URL` to the project.
 
-```bash
-pnpm tsx scripts/create-admin.ts you@yourcompany.com "Your Name"
-```
+**First admin:** on an empty database, `/login` sends you to `/setup`, which creates the first admin once and then locks itself. From a terminal you can also run `pnpm tsx scripts/create-admin.ts you@yourcompany.com "Your Name"`.
+
+**Don't run the seed in production**; it wipes the database.
 
 ## Checks
 

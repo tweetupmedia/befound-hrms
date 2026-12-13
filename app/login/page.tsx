@@ -1,11 +1,14 @@
 import { redirect } from 'next/navigation'
 import { getUser } from '@/lib/auth'
+import { db } from '@/lib/db'
 import { LoginForm } from './form'
 
 export const metadata = { title: 'Sign in' }
+export const dynamic = 'force-dynamic'
 
 export default async function LoginPage() {
   if (await getUser()) redirect('/')
+  if ((await db.user.count()) === 0) redirect('/setup')
   return (
     <div className="auth">
       <div className="card">
