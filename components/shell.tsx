@@ -62,7 +62,7 @@ export function Shell({
         <button className="menu-btn" aria-label="Open menu" onClick={() => setDrawer((d) => !d)}><Icon name="menu" /></button>
         <Link className="logo" href="/" aria-label="Befound home">
           {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img src="/logo-white.png" alt="befound" />
+          <img src="/logo-black.png" alt="befound" />
         </Link>
         <div className="search">
           <Icon name="search" />
