@@ -18,8 +18,22 @@ Befound's in-house HR, payroll and EOR operations platform.
 | Invoices | Outstanding and overdue totals, mark paid |
 | Documents | Upload up to 5 MB, stored in Postgres, permission-checked download |
 | Search | ⌘K across people and pages |
+| HR director | An AI assistant (Claude) that runs people operations end to end from a chat: onboarding, directory changes, time off, payroll cycles, documents, offboarding and HR questions. See below. |
 
 Sidebar items under `/m/...` (benefits, ATS, compensation, IT and so on) are placeholders for the next modules.
+
+## HR director assistant
+
+`/assistant` is a chat with an AI HR director built on the Claude API (`claude-opus-5-5`, adaptive thinking, medium effort). It works on the app's own data through 21 tools in `lib/agent/tools.ts`:
+
+- **Reads** (run straight away): directory search, profiles, time off, documents (and reading text documents such as policies), workforce numbers, payroll cycles, invoices, tasks.
+- **Changes** (always shown as an approval card first, nothing changes until the person clicks Approve): onboard a new hire with a dated checklist, update a profile, offboard someone (disable login, move reports, offboarding tasks), request or decide time off, open, approve and mark payroll paid, write and save documents (offer letters, contracts, policies), add or tick off tasks, post announcements.
+
+**Roles:** the assistant only gets the tools the signed-in person's role allows (employees 6, managers 14, admins 21), and every tool checks permissions again when it runs, using the same rules as the pages (pay is admin-only; employees only see and request their own time off and documents; managers decide their own reports' time off).
+
+**How it runs:** `app/api/agent/route.ts` → `lib/agent/agent.ts` (system prompt, Claude call, saving) → `lib/agent/loop.ts` (tool loop, stops at the first change and waits for approval). Conversations are stored per user in the `AgentConversation` table, with the API messages kept exactly as returned so they replay correctly. A double-click or second tab can't run the same change twice. On a safety decline the API falls back to another model automatically (`fallbacks: "default"`).
+
+**Setup:** add `ANTHROPIC_API_KEY` to the environment (Vercel → Settings → Environment Variables) and redeploy. Without it the page shows a setup notice. `AGENT_MODEL` overrides the model. The route allows up to 300 seconds per turn.
 
 ## Run locally
 
