@@ -189,10 +189,15 @@ export async function actOnStep(stepId: string, decision: Decision, u: User, com
   }
 
   if (step.status !== 'WAITING') return { error: 'This step isn’t waiting for a decision.' }
+  if ((decision === 'approve' || decision === 'decline') && step.mode !== 'APPROVAL') return { error: 'Only approvals can be approved or declined.' }
+  if (decision === 'complete' && step.mode === 'APPROVAL') return { error: 'Approve or decline this step instead.' }
+
+  // A claim on the step while its side effects run (a payment, an account), so two
+  // people clicking at once can't both trigger them. A claim older than two minutes is stale.
+  const unclaimed = { OR: [{ decidedAt: null }, { decidedAt: { lt: new Date(Date.now() - 120_000) } }] }
 
   if (decision === 'decline') {
-    if (step.mode !== 'APPROVAL') return { error: 'Only approvals can be declined.' }
-    const claimed = await db.workflowStep.updateMany({ where: { id: step.id, status: 'WAITING' }, data: { status: 'DECLINED', decidedBy: u.name, decidedById: u.id, decidedAt: new Date(), note } })
+    const claimed = await db.workflowStep.updateMany({ where: { id: step.id, status: 'WAITING', ...unclaimed }, data: { status: 'DECLINED', decidedBy: u.name, decidedById: u.id, decidedAt: new Date(), note } })
     if (!claimed.count) return { error: 'Someone else just decided this.' }
     await db.workflowStep.updateMany({ where: { runId: run.id, status: { in: ['PENDING', 'WAITING', 'FAILED'] } }, data: { status: 'SKIPPED', note: 'Stopped: an approval was declined' } })
     await db.workflowRun.update({ where: { id: run.id }, data: { status: 'DECLINED', completedAt: new Date() } })
@@ -202,15 +207,20 @@ export async function actOnStep(stepId: string, decision: Decision, u: User, com
   }
 
   // approve / complete / mark an automatic step done by hand
+  const claimedAt = new Date()
+  const claim = await db.workflowStep.updateMany({ where: { id: step.id, status: 'WAITING', ...unclaimed }, data: { decidedAt: claimedAt, decidedById: u.id } })
+  if (!claim.count) return { error: 'Someone else is acting on this step right now.' }
+  const release = () => db.workflowStep.updateMany({ where: { id: step.id, status: 'WAITING', decidedAt: claimedAt }, data: { decidedAt: null, decidedById: null } })
   let doneNote: string | void = undefined
   try {
     doneNote = await def?.onDone?.(await ctxFor(run, actor))
   } catch (e) {
+    await release()
     if (e instanceof StepError) return { error: e.message }
     throw e
   }
   const claimed = await db.workflowStep.updateMany({
-    where: { id: step.id, status: 'WAITING' },
+    where: { id: step.id, status: 'WAITING', decidedAt: claimedAt },
     data: { status: 'DONE', decidedBy: u.name, decidedById: u.id, decidedAt: new Date(), note: [doneNote, note].filter(Boolean).join(' · ') || step.note },
   })
   if (!claimed.count) return { error: 'Someone else just acted on this step.' }

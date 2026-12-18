@@ -5,7 +5,8 @@ import { db } from '@/lib/db'
 import { can, type SessionUser } from '@/lib/auth'
 import { actorOf } from '@/lib/audit'
 import { emit, snapshot } from '@/lib/events'
-import { bookPayroll, recomputeOpenPayroll } from '@/lib/ops'
+import { recomputeOpenPayroll } from '@/lib/ops'
+import { approvePayrollCycle, releasePayrollCycle } from '@/lib/payroll'
 import { has } from '@/lib/permissions'
 import { EXPENSE_CATEGORIES, expensePolicy, toUsd } from '@/lib/money'
 import { inboxFor } from '@/lib/workflow/engine'
@@ -472,28 +473,26 @@ const approvePayroll = tool({
     return `Approve payroll for ${c.period}: ${c.headcount} people, ${usd(c.totalUsd)}, paid ${fmtDate(c.payDate)}.`
   },
   async run({ id: cid }, { me }) {
-    if (!has(me, 'finance.pay')) throw new ToolError('Only people with payroll permission can approve payroll.')
     await cycle(cid, 'OPEN')
-    await recomputeOpenPayroll()
-    await db.payrollCycle.update({ where: { id: cid }, data: { status: 'APPROVED', approvedBy: me.name, approvedAt: new Date() } })
+    const r = await approvePayrollCycle(cid, me)
+    if ('error' in r) throw new ToolError(r.error)
     return { status: 'APPROVED' }
   },
 })
 const markPayrollPaid = tool({
   name: 'mark_payroll_paid',
   label: 'Mark payroll paid',
-  description: 'Mark an APPROVED payroll cycle as funded and paid.',
+  description: 'Release an APPROVED payroll cycle: pays contractors and reimbursements through Wise when connected, books the ledger and marks it paid. The person who approved payroll can’t release it if someone else can.',
   min: 'ADMIN', mutates: true, input: cycleId,
   async prepare({ id: cid }) {
     const c = await cycle(cid, 'APPROVED')
-    return `Mark ${c.period} payroll (${usd(c.totalUsd)}) as paid.`
+    return `Release ${c.period} payroll (${usd(c.totalUsd)}) and mark it paid.`
   },
   async run({ id: cid }, { me }) {
-    if (!has(me, 'finance.pay')) throw new ToolError('Only people with payroll permission can mark payroll paid.')
     await cycle(cid, 'APPROVED')
-    await db.payrollCycle.update({ where: { id: cid }, data: { status: 'PAID' } })
-    await bookPayroll(cid, actorOf(me))
-    return { status: 'PAID', bookedToLedger: true }
+    const r = await releasePayrollCycle(cid, me)
+    if ('error' in r) throw new ToolError(r.error)
+    return { status: 'PAID', bookedToLedger: true, note: r.ok }
   },
 })
 

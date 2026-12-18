@@ -11,7 +11,7 @@ import { has } from '@/lib/permissions'
 import { actorOf, audit } from '@/lib/audit'
 import { emit, snapshot } from '@/lib/events'
 import { bookPayroll, post, recomputeOpenPayroll } from '@/lib/ops'
-import { payPayroll } from '@/lib/integrations'
+import { approvePayrollCycle, releasePayrollCycle } from '@/lib/payroll'
 
 export type FormState = { error?: string; ok?: string } | undefined
 
@@ -142,35 +142,15 @@ export async function decideLeave(form: FormData) {
 
 export async function approvePayroll(form: FormData) {
   const me = await requirePermission('finance.pay')
-  const id = String(form.get('id'))
-  await recomputeOpenPayroll()
-  const r = await db.payrollCycle.updateMany({ where: { id, status: 'OPEN' }, data: { status: 'APPROVED', approvedBy: me.name, approvedById: me.id, approvedAt: new Date() } })
-  if (r.count) await audit({ actor: actorOf(me), action: 'payroll.approved', area: 'FINANCE', entityType: 'PayrollCycle', entityId: id, summary: 'Approved payroll cycle' })
+  await approvePayrollCycle(String(form.get('id')), me)
   revalidatePath('/', 'layout')
 }
 
 export async function markPayrollPaid(_: FormState, form: FormData): Promise<FormState> {
   const me = await requirePermission('finance.pay')
-  const id = String(form.get('id'))
-  const c = await db.payrollCycle.findUnique({ where: { id } })
-  if (!c || c.status !== 'APPROVED') return { error: 'That cycle isn’t approved.' }
-  // Four eyes: whoever approved payroll doesn't also release it, if anyone else can.
-  if (c.approvedById === me.id) {
-    const others = (await db.user.findMany({ where: { disabled: false, NOT: { id: me.id } }, select: { role: true, grants: true } })).filter((u) => has(u, 'finance.pay'))
-    if (others.length) return { error: 'You approved this payroll, so someone else has to release it.' }
-  }
-  let payout
-  try { payout = await payPayroll(c) } catch (e) { return { error: e instanceof Error ? e.message : 'Payments failed.' } }
-  if (payout.failed?.length) {
-    await audit({ actor: actorOf(me), action: 'payroll.payout_failed', area: 'FINANCE', entityType: 'PayrollCycle', entityId: id, summary: `Payroll ${c.period}: ${payout.note}` })
-    revalidatePath('/', 'layout')
-    return { error: `${payout.note}. Fix these and release again; payments already sent won’t repeat.` }
-  }
-  const r = await db.payrollCycle.updateMany({ where: { id, status: 'APPROVED' }, data: { status: 'PAID' } })
-  if (r.count) await bookPayroll(id, actorOf(me))
-  await audit({ actor: actorOf(me), action: 'payroll.released', area: 'FINANCE', entityType: 'PayrollCycle', entityId: id, summary: `Payroll ${c.period} released. ${payout.note}` })
+  const r = await releasePayrollCycle(String(form.get('id')), me)
   revalidatePath('/', 'layout')
-  return { ok: `Released. ${payout.note}.` }
+  return r
 }
 
 export async function markInvoicePaid(form: FormData) {

@@ -131,6 +131,7 @@ run('workflows (database)', () => {
     const pay = (await emit({ type: 'bill.received', billId: b.id }, { id: fin.id, name: fin.name }))!
     expect((await steps(pay.id)).check.status).toBe('WAITING') // vendor unverified
 
+    expect(await act(bank.id, 'callback', fin, 'approve')).toHaveProperty('error') // a task is completed, not approved
     await act(bank.id, 'callback', fin, 'complete')
     expect(await act(bank.id, 'approve', fin)).toEqual({ error: 'You started this, so someone else has to approve it.' })
     expect(await act(bank.id, 'approve', fin2)).toEqual({ ok: true })
@@ -139,7 +140,9 @@ run('workflows (database)', () => {
     expect(await act(pay.id, 'check', fin, 'run')).toEqual({ ok: true })
     expect(await act(pay.id, 'approve', fin)).toEqual({ ok: true })
     expect(await act(pay.id, 'release', fin)).toHaveProperty('error') // four eyes: fin started it
-    expect(await act(pay.id, 'release', fin2)).toEqual({ ok: true })
+    // Two clicks at once release the payment only once.
+    const both = await Promise.all([act(pay.id, 'release', fin2), act(pay.id, 'release', fin2)])
+    expect(both.filter((r) => 'ok' in r)).toHaveLength(1)
     expect((await db.bill.findUnique({ where: { id: b.id } }))!.status).toBe('PAID')
     expect(await db.ledgerEntry.count({ where: { sourceId: b.id } })).toBe(1)
   })
@@ -154,5 +157,31 @@ run('workflows (database)', () => {
     expect(await act(sens.id, 'approve', fin)).toHaveProperty('error')
     expect(await act(sens.id, 'approve', it_, 'decline')).toEqual({ ok: true })
     expect(await db.appAccess.count({ where: { employeeId: ids.emp, appId: ids.secret } })).toBe(0)
+  })
+})
+
+run('payroll release (database)', () => {
+  it('needs a second person and books the ledger once', async () => {
+    const { approvePayrollCycle, releasePayrollCycle } = await import('../lib/payroll')
+    const period = `2099-${tag}`
+    const c = await db.payrollCycle.create({ data: { period, cutoffDate: new Date('2099-01-20'), payDate: new Date('2099-01-28'), headcount: 0, totalUsd: 0 } })
+    const mk = async (k: string) => {
+      const u = await db.user.create({ data: { email: email(`p${k}`), name: `User p${k}`, role: 'MANAGER', grants: ['finance.pay'], passwordHash: 'x' } })
+      return { id: u.id, name: u.name, role: u.role, grants: u.grants, employeeId: null } as User
+    }
+    const a = await mk('a'), b = await mk('b')
+    try {
+      // recomputeOpenPayroll only touches the earliest open cycle, which is never this far-future one.
+      expect(await approvePayrollCycle(c.id, a)).toEqual({ ok: 'Approved.' })
+      expect(await releasePayrollCycle(c.id, a)).toEqual({ error: 'You approved this payroll, so someone else has to release it.' })
+      const both = await Promise.all([releasePayrollCycle(c.id, b), releasePayrollCycle(c.id, b)])
+      expect(both.filter((r) => 'ok' in r)).toHaveLength(1)
+      expect((await db.payrollCycle.findUnique({ where: { id: c.id } }))!.status).toBe('PAID')
+    } finally {
+      await db.ledgerEntry.deleteMany({ where: { sourceId: c.id } })
+      await db.auditEvent.deleteMany({ where: { entityId: c.id } })
+      await db.payrollCycle.delete({ where: { id: c.id } })
+      await db.user.deleteMany({ where: { id: { in: [a.id, b.id] } } })
+    }
   })
 })

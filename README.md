@@ -57,6 +57,8 @@ Admin › Integrations shows each one, which environment variables are set or mi
 | Dropbox Sign | Sends the contract uploaded under Documents for signature when onboarding starts, then files the signed PDF. Test mode until `DROPBOX_SIGN_TEST_MODE=false`. | `DROPBOX_SIGN_API_KEY` |
 | Wise Business | Pays a bill when the second approver releases it, and on payroll release pays contractors and expense reimbursements to their Wise recipient. EOR and employee salaries stay with your EOR or payroll provider. Sandbox until `WISE_ENV=production`; transfers wait for someone to fund them in Wise unless `WISE_AUTO_FUND=true`. | `WISE_API_TOKEN`, `WISE_PROFILE_ID` |
 
+**Scheduled steps** (a hire activated on their start date, a leaver's access removed on their last day) run when anyone opens Befound, and every morning at 05:00 UTC through Vercel Cron (`vercel.json` → `/api/cron`). Set `CRON_SECRET` in Vercel so the daily run is allowed; without it only page visits trigger them.
+
 Which apps create real accounts is set per app under IT › Apps and access (Account system). Wise recipient ids are stored on vendors and people; changing one goes through the same approval as a bank or pay change.
 
 ## HR director assistant
@@ -64,7 +66,7 @@ Which apps create real accounts is set per app under IT › Apps and access (Acc
 `/assistant` is a chat with an AI HR director built on the Claude API (`claude-opus-5-5`, adaptive thinking, medium effort). It works on the app's own data through 21 tools in `lib/agent/tools.ts`:
 
 - **Reads** (run straight away): directory search, profiles, time off, documents (and reading text documents such as policies), workforce numbers, payroll cycles, invoices, tasks.
-- **Changes** (always shown as an approval card first, nothing changes until the person clicks Approve): onboard a new hire with a dated checklist, update a profile, offboard someone (disable login, move reports, offboarding tasks), request or decide time off, open, approve and mark payroll paid, write and save documents (offer letters, contracts, policies), add or tick off tasks, post announcements.
+- **Changes** (always shown as an approval card first, nothing changes until the person clicks Approve): onboard a new hire with a dated checklist, update a profile, offboard someone (disable login, move reports, offboarding tasks), request or decide time off, open, approve and release payroll (same rules as the payroll page: a second person releases, Wise pays when connected), write and save documents (offer letters, contracts, policies), add or tick off tasks, post announcements.
 
 **Roles:** the assistant only gets the tools the signed-in person's role allows (employees 6, managers 14, admins 21), and every tool checks permissions again when it runs, using the same rules as the pages (pay is admin-only; employees only see and request their own time off and documents; managers decide their own reports' time off).
 

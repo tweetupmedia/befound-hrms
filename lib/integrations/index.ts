@@ -119,10 +119,10 @@ export async function payBill(b: { id: string; number: string; amountUsd: unknow
  * employee salaries are paid by the EOR partner or payroll provider (they
  * need tax and deductions), so they are listed, not paid.
  */
-export async function payPayroll(cycle: { id: string; period: string }) {
+export async function payPayroll(cycle: { id: string; period: string; payDate: Date }) {
   if (!wise.wiseReady()) return { sent: 0, skipped: [] as string[], note: notConnected(wise.WISE, 'pay contractors and reimbursements from your bank') }
   const [contractors, claims] = await Promise.all([
-    db.employee.findMany({ where: { hireType: 'CONTRACTOR', status: { in: ['ACTIVE', 'ONBOARDING'] }, salaryAmount: { not: null } } }),
+    db.employee.findMany({ where: { hireType: 'CONTRACTOR', status: { in: ['ACTIVE', 'ONBOARDING'] }, startDate: { lte: cycle.payDate }, salaryAmount: { not: null } } }),
     db.expenseClaim.findMany({ where: { payrollPeriod: cycle.period, status: { in: ['APPROVED', 'REIMBURSED'] } }, include: { employee: true } }),
   ])
   const items = [
