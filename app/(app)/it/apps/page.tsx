@@ -5,7 +5,8 @@ import { requireUser } from '@/lib/auth'
 import { db } from '@/lib/db'
 import { usd } from '@/lib/format'
 import { has } from '@/lib/permissions'
-import { addApp, requestAccess, revokeAccess } from '../../ops-actions'
+import { addApp, requestAccess, revokeAccess, setAppProvider } from '../../ops-actions'
+import { PROVIDERS } from '@/lib/integrations'
 
 export const metadata = { title: 'Apps and access' }
 export const dynamic = 'force-dynamic'
@@ -43,7 +44,20 @@ export default async function Apps() {
             <tbody>
               {apps.map((a) => (
                 <tr key={a.id}>
-                  <td data-l="App"><b>{a.name}</b><small className="muted" style={{ display: 'block' }}>{a.category}{Number(a.seatCostUsd) ? ` · ${usd(a.seatCostUsd)}/seat` : ''}{a.sensitive ? ' · sensitive' : ''}</small></td>
+                  <td data-l="App"><b>{a.name}</b><small className="muted" style={{ display: 'block' }}>{a.category}{Number(a.seatCostUsd) ? ` · ${usd(a.seatCostUsd)}/seat` : ''}{a.sensitive ? ' · sensitive' : ''}</small>
+                    {a.provider ? <small className="muted" style={{ display: 'block' }}>Accounts via {PROVIDERS[a.provider]?.info.name}{PROVIDERS[a.provider]?.ready() ? '' : ' (not connected yet)'}</small> : null}
+                    {manage ? (
+                      <details className="mini"><summary>Account system</summary>
+                        <ActionForm action={setAppProvider} submit="Save" small inline resetOnOk={false}>
+                          <input type="hidden" name="appId" value={a.id} />
+                          <select name="provider" defaultValue={a.provider ?? ''} aria-label={`Account system for ${a.name}`}>
+                            <option value="">By hand</option>
+                            {Object.entries(PROVIDERS).map(([k, p]) => <option key={k} value={k}>{p.info.name}</option>)}
+                          </select>
+                        </ActionForm>
+                      </details>
+                    ) : null}
+                  </td>
                   <td data-l="Standard for">{a.defaultFor.includes('*') ? 'Everyone' : a.defaultFor.join(', ') || 'On request'}</td>
                   <td data-l="Seats">{a.access.filter((s) => s.status === 'ACTIVE').length}</td>
                   <td data-l={manage ? 'Who' : 'You'}>
@@ -53,7 +67,7 @@ export default async function Apps() {
                         {a.access.map((s) => (
                           <div className="row" key={s.id}>
                             <div className="grow"><Link href={`/people/${s.employee.id}`}>{s.employee.name}</Link></div>
-                            {s.status === 'ACTIVE' ? <form action={revokeAccess}><input type="hidden" name="id" value={s.id} /><button className="btn s">Revoke</button></form> : <Tag v={s.status} />}
+                            {s.status === 'ACTIVE' ? <ActionForm action={revokeAccess} submit="Revoke" small inline><input type="hidden" name="id" value={s.id} /></ActionForm> : <Tag v={s.status} />}
                           </div>
                         ))}
                       </details>

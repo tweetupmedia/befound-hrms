@@ -13,10 +13,10 @@ export type BusinessEvent =
   | { type: 'employee.hired'; employeeId: string }
   | { type: 'employee.leaving'; employeeId: string; lastDay: string; reason?: string; newManagerId?: string | null }
   | { type: 'employee.role_changed'; employeeId: string; from: RoleSnapshot; to: RoleSnapshot }
-  | { type: 'employee.pay_change_requested'; employeeId: string; amount: number; currency: string }
+  | { type: 'employee.pay_change_requested'; employeeId: string; amount?: number; currency?: string; recipientId?: string }
   | { type: 'expense.submitted'; claimId: string }
   | { type: 'access.requested'; employeeId: string; appId: string; reason?: string }
-  | { type: 'vendor.bank_change_requested'; vendorId: string; last4: string }
+  | { type: 'vendor.bank_change_requested'; vendorId: string; last4: string; recipientId?: string }
   | { type: 'bill.received'; billId: string }
 
 export type RoleSnapshot = { title: string; department: string; managerId: string | null }
@@ -60,10 +60,10 @@ export async function emit(e: BusinessEvent, actor: Actor) {
     }
     case 'employee.pay_change_requested': {
       const p = await db.employee.findUniqueOrThrow({ where: { id: e.employeeId } })
-      await audit({ actor, action: e.type, area: 'FINANCE', entityType: 'Employee', entityId: p.id, summary: `Requested pay change for ${p.name} to ${e.currency} ${e.amount}` })
+      await audit({ actor, action: e.type, area: 'FINANCE', entityType: 'Employee', entityId: p.id, summary: `Requested ${[e.amount != null ? `pay change to ${e.currency} ${e.amount}` : '', e.recipientId ? 'new payout recipient' : ''].filter(Boolean).join(' and ')} for ${p.name}` })
       const open = await openRun('PAY_CHANGE', p.id)
       if (open) throw new Error(`${p.name} already has a pay change waiting for approval.`)
-      return startWorkflow({ kind: 'PAY_CHANGE', subjectType: 'Employee', subjectId: p.id, employeeId: p.id, actor, data: { amount: e.amount, currency: e.currency } })
+      return startWorkflow({ kind: 'PAY_CHANGE', subjectType: 'Employee', subjectId: p.id, employeeId: p.id, actor, data: { amount: e.amount ?? null, currency: e.currency ?? null, recipientId: e.recipientId ?? null } })
     }
     case 'expense.submitted': {
       const c = await db.expenseClaim.findUniqueOrThrow({ where: { id: e.claimId } })
@@ -87,7 +87,7 @@ export async function emit(e: BusinessEvent, actor: Actor) {
       // Payments to this vendor are held until a second person verifies the change.
       const v = await db.vendor.update({ where: { id: e.vendorId }, data: { pendingBankLast4: e.last4, bankVerified: false } })
       await audit({ actor, action: e.type, area: 'FINANCE', entityType: 'Vendor', entityId: v.id, summary: `New bank details for ${v.name} (ending ${e.last4}); payments held until verified` })
-      return startWorkflow({ kind: 'VENDOR_BANK_CHANGE', subjectType: 'Vendor', subjectId: v.id, actor, data: { vendorName: v.name, last4: e.last4 } })
+      return startWorkflow({ kind: 'VENDOR_BANK_CHANGE', subjectType: 'Vendor', subjectId: v.id, actor, data: { vendorName: v.name, last4: e.last4, recipientId: e.recipientId ?? null } })
     }
     case 'bill.received': {
       const b = await db.bill.findUniqueOrThrow({ where: { id: e.billId }, include: { vendor: true } })

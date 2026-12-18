@@ -97,6 +97,8 @@ model Employee {
   startDate      DateTime        @db.Date
   salaryAmount   Decimal?        @db.Decimal(14, 2)
   salaryCurrency String?         @db.Char(3)
+  /// Wise recipient (account) id for contractor pay and reimbursements. Bank details stay in Wise.
+  payoutRecipientId String?
   manager        Employee?       @relation("Reports", fields: [managerId], references: [id], onDelete: SetNull)
   managerId      String?
   reports        Employee[]      @relation("Reports")
@@ -137,6 +139,7 @@ model PayrollCycle {
   totalUsd    Decimal       @db.Decimal(14, 2)
   status      PayrollStatus @default(OPEN)
   approvedBy  String?
+  approvedById String?
   approvedAt  DateTime?
   createdAt   DateTime      @default(now())
 }
@@ -346,6 +349,8 @@ model Vendor {
   bankLast4        String?
   bankVerified     Boolean  @default(false)
   pendingBankLast4 String?
+  /// Wise recipient id payments go to. Changes go through the bank change check.
+  payoutRecipientId String?
   bills            Bill[]
   createdAt        DateTime @default(now())
 }
@@ -438,6 +443,8 @@ model SoftwareApp {
   defaultFor  String[]
   /// Admin or sensitive access always needs an approval.
   sensitive   Boolean     @default(false)
+  /// Connected system that creates and removes accounts: "google" or "slack".
+  provider    String?
   access      AppAccess[]
   createdAt   DateTime    @default(now())
 }
@@ -461,4 +468,22 @@ model AppAccess {
   revokedAt  DateTime?
 
   @@unique([appId, employeeId])
+}
+
+/// A record in an outside system (Google user, Slack user, signature request, Wise transfer)
+/// that Befound created, so retries never create it twice.
+model ExternalLink {
+  id         String   @id @default(cuid())
+  system     String
+  entityType String
+  entityId   String
+  purpose    String
+  externalId String
+  status     String?
+  data       Json?
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  @@unique([system, entityType, entityId, purpose])
+  @@index([entityType, entityId])
 }

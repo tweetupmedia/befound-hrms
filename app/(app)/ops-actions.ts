@@ -11,6 +11,8 @@ import { has, isPermission, type Permission } from '@/lib/permissions'
 import { parseDateOnly, todayUtc } from '@/lib/dates'
 import { EXPENSE_CATEGORIES, expensePolicy, toUsd } from '@/lib/money'
 import type { FormState } from './actions'
+import { revokeApp } from '@/lib/ops'
+import { PROVIDERS, testConnection } from '@/lib/integrations'
 
 const fd = (f: FormData) => Object.fromEntries(f.entries())
 const dateStr = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Pick a date')
@@ -83,7 +85,8 @@ export async function submitExpense(_: FormState, form: FormData): Promise<FormS
 
 /* --------------------------------------------------------- vendors, bills */
 
-const VendorIn = z.object({ name: z.string().trim().min(2).max(120), email: z.string().trim().email().optional().or(z.literal('')), account: z.string().trim().min(2).max(80), bankLast4: z.string().regex(/^\d{4}$/, 'Enter the last 4 digits of the account') })
+const recipient = z.string().trim().max(40).regex(/^[A-Za-z0-9-]*$/, 'A Wise recipient id is letters and numbers').optional().transform((v) => v || undefined)
+const VendorIn = z.object({ name: z.string().trim().min(2).max(120), email: z.string().trim().email().optional().or(z.literal('')), account: z.string().trim().min(2).max(80), bankLast4: z.string().regex(/^\d{4}$/, 'Enter the last 4 digits of the account'), recipientId: recipient })
 
 export async function addVendor(_: FormState, form: FormData): Promise<FormState> {
   const me = await requirePermission('finance.view')
@@ -93,7 +96,7 @@ export async function addVendor(_: FormState, form: FormData): Promise<FormState
   // A new vendor's bank details are checked like a change: held until a second person verifies them.
   const v = await db.vendor.create({ data: { name: p.data.name, email: p.data.email || null, account: p.data.account } })
   await audit({ actor: actorOf(me), action: 'vendor.created', area: 'FINANCE', entityType: 'Vendor', entityId: v.id, summary: `Added vendor ${v.name}` })
-  await emit({ type: 'vendor.bank_change_requested', vendorId: v.id, last4: p.data.bankLast4 }, actorOf(me))
+  await emit({ type: 'vendor.bank_change_requested', vendorId: v.id, last4: p.data.bankLast4, recipientId: p.data.recipientId }, actorOf(me))
   return done(`${v.name} added. Their bank details need verifying before anyone can pay them.`)
 }
 
@@ -102,9 +105,11 @@ export async function changeVendorBank(_: FormState, form: FormData): Promise<Fo
   const vendorId = String(form.get('vendorId'))
   const last4 = String(form.get('bankLast4') ?? '')
   if (!/^\d{4}$/.test(last4)) return { error: 'Enter the last 4 digits of the new account.' }
+  const rid = recipient.safeParse(form.get('recipientId') ?? '')
+  if (!rid.success) return { error: rid.error.issues[0].message }
   const open = await db.workflowRun.findFirst({ where: { kind: 'VENDOR_BANK_CHANGE', subjectId: vendorId, status: 'RUNNING' } })
   if (open) return { error: 'A bank change for this vendor is already waiting for verification.' }
-  await emit({ type: 'vendor.bank_change_requested', vendorId, last4 }, actorOf(me))
+  await emit({ type: 'vendor.bank_change_requested', vendorId, last4, recipientId: rid.data }, actorOf(me))
   return done('Bank change sent for verification. Payments to this vendor are on hold until then.')
 }
 
@@ -191,14 +196,37 @@ export async function requestAccess(_: FormState, form: FormData): Promise<FormS
   return done('Request sent.')
 }
 
-export async function revokeAccess(form: FormData) {
+export async function revokeAccess(_: FormState, form: FormData): Promise<FormState> {
   const me = await requirePermission('it.manage')
   const id = String(form.get('id'))
   const a = await db.appAccess.findUnique({ where: { id }, include: { app: true, employee: true } })
-  if (!a || a.status === 'REVOKED') return
-  await db.appAccess.update({ where: { id }, data: { status: 'REVOKED', revokedAt: new Date() } })
-  await audit({ actor: actorOf(me), action: 'access.revoked', area: 'IT', entityType: 'SoftwareApp', entityId: a.appId, summary: `Revoked ${a.app.name} for ${a.employee.name}` })
-  revalidatePath('/', 'layout')
+  if (!a || a.status === 'REVOKED') return { error: 'Already revoked.' }
+  let r
+  try { r = await revokeApp(id) } catch (e) { return fail(e) }
+  await audit({ actor: actorOf(me), action: 'access.revoked', area: 'IT', entityType: 'SoftwareApp', entityId: a.appId, summary: `Revoked ${a.app.name} for ${a.employee.name}${r.note ? `. ${r.note}` : ''}` })
+  return done(r.note ?? 'Revoked.')
+}
+
+/* ---------------------------------------------------------- integrations */
+
+export async function testIntegration(_: FormState, form: FormData): Promise<FormState> {
+  const me = await requirePermission('access.manage')
+  const key = String(form.get('key'))
+  try {
+    const msg = await testConnection(key)
+    await audit({ actor: actorOf(me), action: 'integration.tested', entityType: 'Integration', entityId: key, summary: `Tested ${key}: ${msg}` })
+    return { ok: msg }
+  } catch (e) { return fail(e) }
+}
+
+export async function setAppProvider(_: FormState, form: FormData): Promise<FormState> {
+  const me = await requirePermission('it.manage')
+  const id = String(form.get('appId'))
+  const provider = String(form.get('provider') || '')
+  if (provider && !(provider in PROVIDERS)) return { error: 'Unknown system.' }
+  const app = await db.softwareApp.update({ where: { id }, data: { provider: provider || null } })
+  await audit({ actor: actorOf(me), action: 'app.provider_set', area: 'IT', entityType: 'SoftwareApp', entityId: id, summary: `${app.name} accounts ${provider ? `now managed through ${PROVIDERS[provider].info.name}` : 'managed by hand'}` })
+  return done('Saved.')
 }
 
 /* ----------------------------------------------------------- permissions */

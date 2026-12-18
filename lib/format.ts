@@ -30,7 +30,7 @@ const LABELS: Record<string, string> = {
   HR: 'HR', FINANCE: 'Finance', IT: 'IT', AUTO: 'Automatic', APPROVAL: 'Approval', TASK: 'Task',
   OFFBOARDING: 'Offboarding', ROLE_CHANGE: 'Role change', PAY_CHANGE: 'Pay change', EXPENSE: 'Expense',
   ACCESS_REQUEST: 'Access request', VENDOR_BANK_CHANGE: 'Vendor bank change', BILL_PAYMENT: 'Bill payment',
-  VERIFIED: 'Verified', UNVERIFIED: 'Not verified', OVER: 'Over budget', UNDER: 'On track',
+  VERIFIED: 'Verified', CONNECTED: 'Connected', NOT_CONNECTED: 'Not connected', UNVERIFIED: 'Not verified', OVER: 'Over budget', UNDER: 'On track',
 }
 export const label = (v: string) => LABELS[v] ?? v
 
@@ -40,6 +40,6 @@ const TONES: Record<string, string> = {
   RUNNING: 'info', COMPLETED: 'ok', DECLINED: 'bad', CANCELLED: '', WAITING: 'warn', DONE: 'ok', FAILED: 'bad', SCHEDULED: 'info',
   SUBMITTED: 'warn', REIMBURSED: 'ok', RECEIVED: 'warn', REQUESTED: 'warn', REVOKED: '',
   IN_STOCK: 'info', SHIPPING: 'warn', ASSIGNED: 'ok', RETURN_PENDING: 'warn',
-  VERIFIED: 'ok', UNVERIFIED: 'bad', OVER: 'bad', UNDER: 'ok',
+  VERIFIED: 'ok', CONNECTED: 'ok', NOT_CONNECTED: 'warn', UNVERIFIED: 'bad', OVER: 'bad', UNDER: 'ok',
 }
 export const tone = (v: string) => TONES[v] ?? ''

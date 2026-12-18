@@ -61,7 +61,7 @@ export default async function Bills() {
             <div className="row" key={v.id} style={{ flexWrap: 'wrap' }}>
               <div className="grow">
                 <p>{v.name}</p>
-                <small>{v.account} · {v._count.bills} bill{v._count.bills === 1 ? '' : 's'} · account {v.bankLast4 ? `…${v.bankLast4}` : 'not set'}{v.pendingBankLast4 ? `, new …${v.pendingBankLast4} being verified` : ''}</small>
+                <small>{v.account} · {v._count.bills} bill{v._count.bills === 1 ? '' : 's'} · account {v.bankLast4 ? `…${v.bankLast4}` : 'not set'}{v.payoutRecipientId ? ` · Wise ${v.payoutRecipientId}` : ''}{v.pendingBankLast4 ? `, new …${v.pendingBankLast4} being verified` : ''}</small>
               </div>
               {runOf.get(v.id) && !v.bankVerified ? <Link href={`/workflows/${runOf.get(v.id)}`}><Tag v="UNVERIFIED" /></Link> : <Tag v={v.bankVerified ? 'VERIFIED' : 'UNVERIFIED'} />}
               {v.pendingBankLast4 ? null : (
@@ -70,6 +70,7 @@ export default async function Bills() {
                   <ActionForm action={changeVendorBank} submit="Send for verification" small inline>
                     <input type="hidden" name="vendorId" value={v.id} />
                     <input name="bankLast4" placeholder="Last 4 digits" inputMode="numeric" maxLength={4} required aria-label="Last 4 digits of the new account" />
+                    <input name="recipientId" placeholder="Wise recipient id" maxLength={40} aria-label="Wise recipient id" />
                   </ActionForm>
                 </details>
               )}
@@ -103,6 +104,7 @@ export default async function Bills() {
                 <div className="f"><label htmlFor="account">Book bills to</label><select id="account" name="account">{ACCOUNTS.map((a) => <option key={a}>{a}</option>)}</select></div>
                 <div className="f"><label htmlFor="bankLast4">Bank account, last 4 digits</label><input id="bankLast4" name="bankLast4" inputMode="numeric" maxLength={4} required /></div>
               </div>
+              <div className="f"><label htmlFor="recipientId">Wise recipient id (to pay through Wise)</label><input id="recipientId" name="recipientId" maxLength={40} /></div>
             </ActionForm>
           </section>
         </div>

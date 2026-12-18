@@ -8,6 +8,7 @@ import { db } from './db'
 import { audit, type Actor } from './audit'
 import { payrollTotals } from './money'
 import { todayUtc } from './dates'
+import { deprovisionAccount, provisionAccount } from './integrations'
 
 /* ------------------------------------------------------------- payroll */
 
@@ -56,13 +57,19 @@ export async function bookPayroll(cycleId: string, actor: Actor) {
 export const defaultFor = <A extends { defaultFor: string[]; sensitive: boolean }>(apps: A[], department: string): A[] =>
   apps.filter((a) => !a.sensitive && (a.defaultFor.includes('*') || a.defaultFor.some((d) => d.toLowerCase() === department.toLowerCase())))
 
-/** Give someone the standard apps for their department. Returns the names of new accounts. */
-export async function grantDefaultApps(e: Pick<Employee, 'id' | 'department'>, by: string) {
-  const apps = defaultFor(await db.softwareApp.findMany(), e.department)
+/**
+ * Give someone the standard apps for their department, creating the real
+ * account where the app is connected (Google Workspace, Slack).
+ */
+export async function grantDefaultApps(e: Pick<Employee, 'id' | 'department' | 'name' | 'email'>, by: string) {
+  const apps = defaultFor(await db.softwareApp.findMany({ orderBy: { name: 'asc' } }), e.department)
   const granted: string[] = []
+  const notes: string[] = []
   for (const a of apps) {
     const cur = await db.appAccess.findUnique({ where: { appId_employeeId: { appId: a.id, employeeId: e.id } } })
     if (cur?.status === 'ACTIVE') continue
+    const note = await provisionAccount(a, e)
+    if (note) notes.push(note)
     await db.appAccess.upsert({
       where: { appId_employeeId: { appId: a.id, employeeId: e.id } },
       create: { appId: a.id, employeeId: e.id, status: 'ACTIVE', grantedBy: by, grantedAt: new Date(), reason: 'Default for department' },
@@ -70,11 +77,25 @@ export async function grantDefaultApps(e: Pick<Employee, 'id' | 'department'>, b
     })
     granted.push(a.name)
   }
-  return granted
+  return { granted, notes }
+}
+
+/** Remove one app account, in the connected system first. */
+export async function revokeApp(accessId: string) {
+  const a = await db.appAccess.findUniqueOrThrow({ where: { id: accessId }, include: { app: true, employee: true } })
+  const note = a.status === 'ACTIVE' ? await deprovisionAccount(a.app, a.employee) : null
+  await db.appAccess.update({ where: { id: a.id }, data: { status: 'REVOKED', revokedAt: new Date() } })
+  return { app: a.app.name, note }
 }
 
 export async function revokeAllApps(employeeId: string) {
-  const active = await db.appAccess.findMany({ where: { employeeId, status: 'ACTIVE' }, include: { app: true } })
-  await db.appAccess.updateMany({ where: { employeeId, status: { in: ['ACTIVE', 'REQUESTED'] } }, data: { status: 'REVOKED', revokedAt: new Date() } })
-  return active.map((a) => a.app.name)
+  const rows = await db.appAccess.findMany({ where: { employeeId, status: { in: ['ACTIVE', 'REQUESTED'] } }, include: { app: true } })
+  const names: string[] = []
+  const notes: string[] = []
+  for (const r of rows) {
+    const x = await revokeApp(r.id)
+    if (r.status === 'ACTIVE') names.push(x.app)
+    if (x.note) notes.push(x.note)
+  }
+  return { names, notes }
 }

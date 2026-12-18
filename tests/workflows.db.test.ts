@@ -75,6 +75,9 @@ run('workflows (database)', () => {
     // HR can't approve pay; finance can.
     expect(await act(r.id, 'payroll', hr)).toHaveProperty('error')
     expect(await act(r.id, 'payroll', fin)).toEqual({ ok: true })
+    // E-signature isn't configured in tests: the send step waits with a setup notice and HR confirms by hand.
+    expect((await steps(r.id)).contract_send.note).toMatch(/Dropbox Sign isn’t connected/)
+    expect(await act(r.id, 'contract_send', hr, 'complete')).toEqual({ ok: true })
     expect(await act(r.id, 'contract', hr, 'complete')).toEqual({ ok: true })
     expect(await act(r.id, 'welcome', hr, 'complete')).toEqual({ ok: true })
     expect(await act(r.id, 'ship', it_, 'complete')).toEqual({ ok: true })

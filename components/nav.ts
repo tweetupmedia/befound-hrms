@@ -67,6 +67,7 @@ export const NAV: NavGroup[] = [
   {
     label: 'Admin', icon: 'lock', kids: [
       { href: '/settings/access', label: 'Access and permissions', cap: 'access.manage' },
+      { href: '/settings/integrations', label: 'Integrations', cap: 'access.manage' },
       { href: '/audit', label: 'Audit log', cap: 'audit.view' },
     ],
   },

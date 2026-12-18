@@ -46,6 +46,19 @@ Finance pages: Expenses, Bills and vendors, Budgets (run-rate cost per departmen
 
 Four-eyes rule: on pay changes, vendor bank changes and payment release, the person who started it can't approve it if anyone else has the permission. Currency conversion uses fixed planning rates in `lib/money.ts`; connect a rates feed before using totals for real payments.
 
+## Outside connections
+
+Admin › Integrations shows each one, which environment variables are set or missing, and a Test connection button. Without keys, a step does nothing outside Befound and its note says what to do by hand; approvals are the same either way. Every outside record (account, signature request, transfer) is saved so a retry never repeats it.
+
+| Service | What it does | Keys |
+| --- | --- | --- |
+| Google Workspace | Creates accounts for new hires (random password, change at first sign-in) and suspends them on a leaver's last day. Only for work emails on `GOOGLE_DOMAIN`. | `GOOGLE_SERVICE_ACCOUNT_EMAIL`, `GOOGLE_SERVICE_ACCOUNT_KEY`, `GOOGLE_ADMIN_EMAIL`, `GOOGLE_DOMAIN` |
+| Slack | Creates and deactivates accounts via SCIM. Needs Business+ or Enterprise Grid. | `SLACK_SCIM_TOKEN` |
+| Dropbox Sign | Sends the contract uploaded under Documents for signature when onboarding starts, then files the signed PDF. Test mode until `DROPBOX_SIGN_TEST_MODE=false`. | `DROPBOX_SIGN_API_KEY` |
+| Wise Business | Pays a bill when the second approver releases it, and on payroll release pays contractors and expense reimbursements to their Wise recipient. EOR and employee salaries stay with your EOR or payroll provider. Sandbox until `WISE_ENV=production`; transfers wait for someone to fund them in Wise unless `WISE_AUTO_FUND=true`. | `WISE_API_TOKEN`, `WISE_PROFILE_ID` |
+
+Which apps create real accounts is set per app under IT › Apps and access (Account system). Wise recipient ids are stored on vendors and people; changing one goes through the same approval as a bank or pay change.
+
 ## HR director assistant
 
 `/assistant` is a chat with an AI HR director built on the Claude API (`claude-opus-5-5`, adaptive thinking, medium effort). It works on the app's own data through 21 tools in `lib/agent/tools.ts`:

@@ -40,7 +40,7 @@ async function main() {
   await db.$transaction([
     db.auditEvent.deleteMany(), db.workflowRun.deleteMany(), db.ledgerEntry.deleteMany(), db.appAccess.deleteMany(),
     db.softwareApp.deleteMany(), db.asset.deleteMany(), db.bill.deleteMany(), db.vendor.deleteMany(), db.expenseClaim.deleteMany(),
-    db.budget.deleteMany(),
+    db.budget.deleteMany(), db.externalLink.deleteMany(),
     db.session.deleteMany(), db.user.deleteMany(), db.document.deleteMany(), db.leaveRequest.deleteMany(),
     db.employee.deleteMany(), db.payrollCycle.deleteMany(), db.invoice.deleteMany(), db.task.deleteMany(),
     db.announcement.deleteMany(),
@@ -148,7 +148,8 @@ async function main() {
     ['AWS console (admin)', 'Infrastructure', 0, [], true],
     ['Bank portal', 'Payments', 0, [], true],
   ]
-  for (const [name, category, seatCostUsd, defaultFor, sensitive] of apps) await db.softwareApp.create({ data: { name, category, seatCostUsd, defaultFor, sensitive } })
+  const providerOf: Record<string, string> = { 'Google Workspace': 'google', Slack: 'slack' }
+  for (const [name, category, seatCostUsd, defaultFor, sensitive] of apps) await db.softwareApp.create({ data: { name, category, seatCostUsd, defaultFor, sensitive, provider: providerOf[name] ?? null } })
   const appRows = await db.softwareApp.findMany()
   for (const [key, , , dept, , , status] of PEOPLE) {
     if (status !== 'ACTIVE') continue

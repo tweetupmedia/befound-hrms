@@ -11,6 +11,7 @@ import { has } from '@/lib/permissions'
 import { actorOf, audit } from '@/lib/audit'
 import { emit, snapshot } from '@/lib/events'
 import { bookPayroll, post, recomputeOpenPayroll } from '@/lib/ops'
+import { payPayroll } from '@/lib/integrations'
 
 export type FormState = { error?: string; ok?: string } | undefined
 
@@ -38,6 +39,7 @@ const PersonInput = z.object({
     .refine((v) => v === null || /^\d+(\.\d{1,2})?$/.test(v), 'Salary must be a number'),
   salaryCurrency: z.string().trim().toUpperCase().optional().transform((v) => v || null)
     .refine((v) => v === null || /^[A-Z]{3}$/.test(v), 'Use a 3-letter currency code'),
+  payoutRecipientId: z.string().trim().max(40).optional().transform((v) => v || null),
   createLogin: z.string().optional(),
   password: z.string().optional(),
 })
@@ -47,7 +49,7 @@ export async function savePerson(id: string | null, _: FormState, form: FormData
   const actor = actorOf(me)
   const p = PersonInput.safeParse(fd(form))
   if (!p.success) return { error: p.error.issues[0].message }
-  const { createLogin, password, startDate, salaryAmount, salaryCurrency, ...rest } = p.data
+  const { createLogin, password, startDate, salaryAmount, salaryCurrency, payoutRecipientId, ...rest } = p.data
   if (id && rest.managerId === id) return { error: 'Someone can’t be their own manager.' }
   const seesPay = has(me, 'pay.manage')
   const data = { ...rest, startDate: parseDateOnly(startDate) }
@@ -65,18 +67,23 @@ export async function savePerson(id: string | null, _: FormState, form: FormData
     await audit({ actor, action: 'employee.updated', area: 'HR', entityType: 'Employee', entityId: id, summary: `Updated ${data.name}’s record` })
     await emit({ type: 'employee.role_changed', employeeId: id, from: snapshot(before), to: snapshot({ ...before, ...data }) }, actor)
     // Pay changes never apply directly: finance approves them first.
-    const payChanged = seesPay && salaryAmount && salaryCurrency &&
-      (before.salaryAmount == null || Number(before.salaryAmount) !== Number(salaryAmount) || before.salaryCurrency !== salaryCurrency)
-    if (payChanged) {
+    const payChanged = Boolean(seesPay && salaryAmount && salaryCurrency &&
+      (before.salaryAmount == null || Number(before.salaryAmount) !== Number(salaryAmount) || before.salaryCurrency !== salaryCurrency))
+    const recipientChanged = seesPay && payoutRecipientId !== null && payoutRecipientId !== before.payoutRecipientId
+    if (payChanged || recipientChanged) {
       try {
-        await emit({ type: 'employee.pay_change_requested', employeeId: id, amount: Number(salaryAmount), currency: salaryCurrency }, actor)
+        await emit({
+          type: 'employee.pay_change_requested', employeeId: id,
+          ...(payChanged ? { amount: Number(salaryAmount), currency: salaryCurrency! } : {}),
+          ...(recipientChanged ? { recipientId: payoutRecipientId! } : {}),
+        }, actor)
         query = '?pay=pending'
       } catch (e) {
         return { error: e instanceof Error ? e.message : 'Couldn’t request the pay change.' }
       }
     }
   } else {
-    const e = await db.employee.create({ data: { ...data, ...(seesPay ? { salaryAmount, salaryCurrency } : {}) } })
+    const e = await db.employee.create({ data: { ...data, ...(seesPay ? { salaryAmount, salaryCurrency, payoutRecipientId } : {}) } })
     savedId = e.id
     await emit({ type: 'employee.hired', employeeId: e.id }, actor)
     if (createLogin && has(me, 'access.manage')) {
@@ -137,17 +144,33 @@ export async function approvePayroll(form: FormData) {
   const me = await requirePermission('finance.pay')
   const id = String(form.get('id'))
   await recomputeOpenPayroll()
-  const r = await db.payrollCycle.updateMany({ where: { id, status: 'OPEN' }, data: { status: 'APPROVED', approvedBy: me.name, approvedAt: new Date() } })
+  const r = await db.payrollCycle.updateMany({ where: { id, status: 'OPEN' }, data: { status: 'APPROVED', approvedBy: me.name, approvedById: me.id, approvedAt: new Date() } })
   if (r.count) await audit({ actor: actorOf(me), action: 'payroll.approved', area: 'FINANCE', entityType: 'PayrollCycle', entityId: id, summary: 'Approved payroll cycle' })
   revalidatePath('/', 'layout')
 }
 
-export async function markPayrollPaid(form: FormData) {
+export async function markPayrollPaid(_: FormState, form: FormData): Promise<FormState> {
   const me = await requirePermission('finance.pay')
   const id = String(form.get('id'))
+  const c = await db.payrollCycle.findUnique({ where: { id } })
+  if (!c || c.status !== 'APPROVED') return { error: 'That cycle isn’t approved.' }
+  // Four eyes: whoever approved payroll doesn't also release it, if anyone else can.
+  if (c.approvedById === me.id) {
+    const others = (await db.user.findMany({ where: { disabled: false, NOT: { id: me.id } }, select: { role: true, grants: true } })).filter((u) => has(u, 'finance.pay'))
+    if (others.length) return { error: 'You approved this payroll, so someone else has to release it.' }
+  }
+  let payout
+  try { payout = await payPayroll(c) } catch (e) { return { error: e instanceof Error ? e.message : 'Payments failed.' } }
+  if (payout.failed?.length) {
+    await audit({ actor: actorOf(me), action: 'payroll.payout_failed', area: 'FINANCE', entityType: 'PayrollCycle', entityId: id, summary: `Payroll ${c.period}: ${payout.note}` })
+    revalidatePath('/', 'layout')
+    return { error: `${payout.note}. Fix these and release again; payments already sent won’t repeat.` }
+  }
   const r = await db.payrollCycle.updateMany({ where: { id, status: 'APPROVED' }, data: { status: 'PAID' } })
   if (r.count) await bookPayroll(id, actorOf(me))
+  await audit({ actor: actorOf(me), action: 'payroll.released', area: 'FINANCE', entityType: 'PayrollCycle', entityId: id, summary: `Payroll ${c.period} released. ${payout.note}` })
   revalidatePath('/', 'layout')
+  return { ok: `Released. ${payout.note}.` }
 }
 
 export async function markInvoicePaid(form: FormData) {

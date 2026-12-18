@@ -9,6 +9,7 @@ import { db } from '@/lib/db'
 import { fmtDate } from '@/lib/dates'
 import { money, usd } from '@/lib/format'
 import { defaultFor, grantDefaultApps, post, recomputeOpenPayroll, revokeAllApps } from '@/lib/ops'
+import { checkContract, payBill, provisionAccount, sendContract } from '@/lib/integrations'
 import { StepError, type RunCtx, type WorkflowDef } from './types'
 
 const day = (s: unknown) => (typeof s === 'string' ? new Date(s + 'T00:00:00Z') : null)
@@ -49,8 +50,21 @@ const onboarding: WorkflowDef = {
       },
     },
     {
-      key: 'contract', title: 'Send the contract and confirm it’s signed', area: 'HR', mode: 'TASK', after: ['record'],
+      key: 'contract_send', title: 'Send the contract for e-signature', area: 'HR', mode: 'AUTO', after: ['record'], approver: 'people.manage',
+      async run({ employee }) {
+        const r = await sendContract(need(employee, 'The employee'))
+        return r.state === 'sent' ? r.note : { wait: r.note }
+      },
+      async onDone() { return 'Sent by hand' },
+    },
+    {
+      key: 'contract', title: 'Contract signed', area: 'HR', mode: 'AUTO', after: ['contract_send'],
       approver: 'people.manage', due: (v) => (v.employee ? addDays(v.employee.startDate, -7) : null),
+      async run({ employee }) {
+        const r = await checkContract(need(employee, 'The employee'))
+        return r.state === 'signed' ? r.note : { wait: r.note }
+      },
+      async onDone() { return 'Confirmed signed by hand' },
     },
     {
       key: 'payroll', area: 'FINANCE', mode: 'APPROVAL', after: ['record'], approver: 'finance.approve',
@@ -62,8 +76,8 @@ const onboarding: WorkflowDef = {
       key: 'accounts', title: 'Create accounts for the department’s standard apps', area: 'IT', mode: 'AUTO', after: ['record'],
       async run({ employee }) {
         const e = need(employee, 'The employee')
-        const made = await grantDefaultApps(e, 'Onboarding workflow')
-        return made.length ? `Created ${made.join(', ')}` : 'Already has the standard apps'
+        const { granted, notes } = await grantDefaultApps(e, 'Onboarding workflow')
+        return [granted.length ? `Gave ${granted.join(', ')}` : 'Already has the standard apps', ...notes].join('. ')
       },
     },
     {
@@ -134,13 +148,13 @@ const offboarding: WorkflowDef = {
       due: (v) => day(v.data.lastDay),
       async run({ employee }) {
         const e = need(employee, 'The employee')
-        const apps = await revokeAllApps(e.id)
         const u = await db.user.findUnique({ where: { employeeId: e.id } })
         if (u) {
           await db.user.update({ where: { id: u.id }, data: { disabled: true } })
           await db.session.deleteMany({ where: { userId: u.id } })
         }
-        return [apps.length ? `Revoked ${apps.join(', ')}` : 'No app accounts', u ? 'login turned off' : ''].filter(Boolean).join('; ')
+        const { names, notes } = await revokeAllApps(e.id)
+        return [names.length ? `Revoked ${names.join(', ')}` : 'No app accounts', u ? 'login turned off' : '', ...notes].filter(Boolean).join('. ')
       },
     },
     {
@@ -181,11 +195,11 @@ const roleChange: WorkflowDef = {
       key: 'grant', title: 'Give the new department’s standard apps', area: 'IT', mode: 'AUTO',
       async run({ employee, data }) {
         const e = need(employee, 'The employee')
-        const made = await grantDefaultApps(e, 'Role change workflow')
+        const { granted: made, notes } = await grantDefaultApps(e, 'Role change workflow')
         const apps = await db.softwareApp.findMany()
         const oldOnly = defaultFor(apps, data.from?.department ?? '').filter((a) => !defaultFor(apps, e.department).some((b) => b.id === a.id))
         const stillHas = await db.appAccess.findMany({ where: { employeeId: e.id, status: 'ACTIVE', appId: { in: oldOnly.map((a) => a.id) } }, include: { app: true } })
-        const note = made.length ? `Created ${made.join(', ')}` : 'No new apps needed'
+        const note = [made.length ? `Gave ${made.join(', ')}` : 'No new apps needed', ...notes].join('. ')
         return stillHas.length ? { note: `${note}. Review: ${stillHas.map((a) => a.app.name).join(', ')}` } : { note, skip: ['review'] }
       },
     },
@@ -199,13 +213,19 @@ const payChange: WorkflowDef = {
   steps: [
     {
       key: 'approve', area: 'FINANCE', mode: 'APPROVAL', approver: 'finance.approve', fourEyes: true,
-      title: (v) => `Approve pay change: ${money(v.employee?.salaryAmount ?? null, v.employee?.salaryCurrency ?? null)} → ${v.data.currency} ${Number(v.data.amount).toLocaleString('en-US')} a month`,
+      title: (v) => [
+        v.data.amount != null ? `Approve pay change: ${money(v.employee?.salaryAmount ?? null, v.employee?.salaryCurrency ?? null)} → ${v.data.currency} ${Number(v.data.amount).toLocaleString('en-US')} a month` : null,
+        v.data.recipientId ? `${v.data.amount != null ? 'and' : 'Approve'} new Wise payout recipient ${v.data.recipientId}` : null,
+      ].filter(Boolean).join(' '),
     },
     {
       key: 'apply', title: 'Update the record and payroll', area: 'FINANCE', mode: 'AUTO',
       async run({ employee, data }) {
         const e = need(employee, 'The employee')
-        await db.employee.update({ where: { id: e.id }, data: { salaryAmount: data.amount, salaryCurrency: data.currency } })
+        await db.employee.update({
+          where: { id: e.id },
+          data: { ...(data.amount != null ? { salaryAmount: data.amount, salaryCurrency: data.currency } : {}), ...(data.recipientId ? { payoutRecipientId: data.recipientId } : {}) },
+        })
         return await payrollNote()
       },
     },
@@ -247,14 +267,14 @@ const vendorBank: WorkflowDef = {
   steps: [
     {
       key: 'callback', area: 'FINANCE', mode: 'TASK', approver: 'finance.approve',
-      title: (v) => `Call ${v.data.vendorName} on the number already on file and confirm the account ending ${v.data.last4}`,
+      title: (v) => `Call ${v.data.vendorName} on the number already on file and confirm the account ending ${v.data.last4}${v.data.recipientId ? ` (Wise recipient ${v.data.recipientId})` : ''}`,
     },
     { key: 'approve', title: 'Approve the new bank details', area: 'FINANCE', mode: 'APPROVAL', approver: 'finance.approve', fourEyes: true },
     {
       key: 'apply', title: 'Switch payments to the new account', area: 'FINANCE', mode: 'AUTO',
-      async run({ run }) {
+      async run({ run, data }) {
         const v = need(await db.vendor.findUnique({ where: { id: run.subjectId } }), 'The vendor')
-        await db.vendor.update({ where: { id: v.id }, data: { bankLast4: v.pendingBankLast4 ?? v.bankLast4, pendingBankLast4: null, bankVerified: true } })
+        await db.vendor.update({ where: { id: v.id }, data: { bankLast4: v.pendingBankLast4 ?? v.bankLast4, pendingBankLast4: null, bankVerified: true, ...(data.recipientId ? { payoutRecipientId: data.recipientId } : {}) } })
         return `Payments to ${v.name} now go to the account ending ${v.pendingBankLast4}`
       },
     },
@@ -298,9 +318,11 @@ const billPayment: WorkflowDef = {
       async onDone({ run }) {
         const b = need(await db.bill.findUnique({ where: { id: run.subjectId }, include: { vendor: true } }), 'The bill')
         if (!b.vendor.bankVerified) throw new StepError('The vendor’s bank details changed and aren’t verified yet. Payment is on hold.')
+        let sent
+        try { sent = await payBill(b, b.vendor) } catch (e) { throw new StepError(e instanceof Error ? e.message : String(e)) }
         await db.bill.update({ where: { id: b.id }, data: { status: 'PAID', paidAt: new Date() } })
         await post({ debit: b.vendor.account, credit: 'Cash', amountUsd: Number(b.amountUsd), memo: `${b.vendor.name} ${b.number}`, sourceType: 'Bill', sourceId: b.id })
-        return `Paid to the account ending ${b.vendor.bankLast4} and booked to ${b.vendor.account}`
+        return `${sent.note}. Booked to ${b.vendor.account}`
       },
     },
   ],
@@ -327,12 +349,14 @@ const accessRequest: WorkflowDef = {
       key: 'grant', title: 'Create the account', area: 'IT', mode: 'AUTO',
       async run({ employee, data, actor }) {
         const e = need(employee, 'The employee')
+        const app = need(await db.softwareApp.findUnique({ where: { id: data.appId } }), 'The app')
+        const ext = await provisionAccount(app, e)
         await db.appAccess.upsert({
           where: { appId_employeeId: { appId: data.appId, employeeId: e.id } },
           create: { appId: data.appId, employeeId: e.id, status: 'ACTIVE', grantedBy: actor.name, grantedAt: new Date(), reason: data.reason ?? null },
           update: { status: 'ACTIVE', grantedBy: actor.name, grantedAt: new Date(), revokedAt: null },
         })
-        return `${data.appName} account created for ${e.name}`
+        return [`${data.appName} access given to ${e.name}`, ext].filter(Boolean).join('. ')
       },
     },
   ],

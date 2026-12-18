@@ -5,7 +5,7 @@ import { savePerson, type FormState } from '../actions'
 type Person = {
   id: string; name: string; email: string; title: string; department: string; country: string
   hireType: string; status: string; startDate: string; managerId: string | null
-  salaryAmount: string | null; salaryCurrency: string | null
+  salaryAmount: string | null; salaryCurrency: string | null; payoutRecipientId?: string | null
 }
 
 export function PersonForm({ person, managers, showPay }: { person?: Person; managers: { id: string; name: string }[]; showPay: boolean }) {
@@ -49,6 +49,10 @@ export function PersonForm({ person, managers, showPay }: { person?: Person; man
           <div className="f"><label htmlFor="salaryAmount">Monthly salary{v ? ' (changes go to finance for approval)' : ''}</label><input id="salaryAmount" name="salaryAmount" inputMode="decimal" defaultValue={v?.salaryAmount ?? ''} /></div>
           <div className="f"><label htmlFor="salaryCurrency">Currency</label><input id="salaryCurrency" name="salaryCurrency" maxLength={3} placeholder="EUR" defaultValue={v?.salaryCurrency ?? ''} /></div>
         </div>
+      ) : null}
+      {showPay ? (
+        <div className="f"><label htmlFor="payoutRecipientId">Wise recipient id (contractor pay and reimbursements{v ? '; changes go to finance for approval' : ''})</label>
+          <input id="payoutRecipientId" name="payoutRecipientId" maxLength={40} defaultValue={v?.payoutRecipientId ?? ''} /></div>
       ) : null}
       {showPay && !v ? (
         <div className="two">
