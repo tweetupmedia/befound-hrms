@@ -67,6 +67,7 @@ model User {
   employee     Employee? @relation(fields: [employeeId], references: [id], onDelete: SetNull)
   employeeId   String?   @unique
   sessions     Session[]
+  agentChats   AgentConversation[]
   createdAt    DateTime  @default(now())
 }
 
@@ -172,4 +173,21 @@ model Announcement {
   body      String
   active    Boolean  @default(true)
   createdAt DateTime @default(now())
+}
+
+/// A chat with the HR director assistant. `messages` holds the Claude API
+/// conversation exactly as sent and received (thinking blocks included), so it
+/// can be replayed unchanged. `pending` holds tool calls waiting for a person
+/// to approve or decline them.
+model AgentConversation {
+  id        String   @id @default(cuid())
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId    String
+  title     String
+  messages  Json     @default("[]")
+  pending   Json?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([userId, updatedAt])
 }

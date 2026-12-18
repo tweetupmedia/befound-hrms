@@ -6,6 +6,7 @@ export type NavGroup = { label: string; icon: IconName; href?: string; min?: Rol
 
 export const NAV: NavGroup[] = [
   { label: 'Home', icon: 'home', href: '/' },
+  { label: 'HR director', icon: 'chat', href: '/assistant' },
   {
     label: 'People', icon: 'people', kids: [
       { href: '/people', label: 'Directory' },

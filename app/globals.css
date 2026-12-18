@@ -201,3 +201,41 @@ dialog h3{margin:0;font-size:19px}
 .me{cursor:pointer}
 .pop form button{width:100%}
 @media(max-width:600px){.kv{grid-template-columns:minmax(0,1fr)}}
+
+/* HR director assistant */
+.hr{display:grid;grid-template-columns:260px minmax(0,1fr);gap:20px;height:calc(100vh - 56px - 72px);min-height:520px}
+.hr-list{display:flex;flex-direction:column;gap:12px;overflow:hidden;padding:14px}
+.hr-list .btn{justify-content:center}
+.hr-chats{display:grid;gap:2px;overflow:auto;align-content:start}
+.hr-chats a{display:flex;align-items:center;gap:8px;padding:8px 10px;border-radius:8px;color:var(--ink);text-decoration:none;font-size:13.5px}
+.hr-chats a span{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.hr-chats a:hover{background:var(--soft)}.hr-chats a.on{background:var(--brand-soft);color:var(--brand);font-weight:600}
+.hr-chats i{font-style:normal;height:20px;font-size:11px}
+.hr-main{display:flex;flex-direction:column;padding:0;overflow:hidden}
+.hr-head{display:flex;align-items:center;gap:12px;padding:14px 18px;border-bottom:1px solid var(--line)}
+.hr-head small{display:block;font-size:12.5px}
+.hr-av{width:38px;height:38px;border-radius:11px;background:var(--ink);color:var(--panel)}
+.hr-log{flex:1;overflow:auto;padding:20px 18px;display:flex;flex-direction:column;gap:10px}
+.hr-hello{margin:auto 0;display:grid;gap:18px}
+.hr-hello h1{font-size:clamp(22px,2.4vw,28px)}
+.hr-ideas{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.hr-ideas .tile{font-size:14px;font-weight:600}
+.msg{max-width:min(720px,88%);padding:10px 14px;border-radius:14px;font-size:14.5px}
+.msg p{margin:0 0 8px}.msg p:last-child,.msg ul:last-child,.msg ol:last-child{margin-bottom:0}
+.msg ul,.msg ol{margin:0 0 8px;padding-left:20px}
+.msg.me{align-self:flex-end;background:var(--brand);color:var(--brand-ink);border-bottom-right-radius:4px}
+.msg.bot{align-self:flex-start;background:var(--soft);border-bottom-left-radius:4px}
+.act{display:flex;align-items:center;gap:6px;font-size:12.5px;color:var(--mute);padding-left:4px}
+.act.did{color:var(--ink);font-size:13px;align-items:flex-start}.act.did svg{margin-top:3px}.act.did.ok svg{color:var(--ok)}.act.did.bad svg{color:var(--coral)}
+.typing i{width:6px;height:6px;border-radius:3px;background:var(--brand);animation:blink 1.2s infinite}
+.typing i:nth-child(2){animation-delay:.2s}.typing i:nth-child(3){animation-delay:.4s;margin-right:4px}
+@keyframes blink{0%,80%,100%{opacity:.25}40%{opacity:1}}
+.approve{align-self:flex-start;max-width:min(720px,100%);border:1px solid var(--brand);background:var(--brand-soft);border-radius:14px;padding:14px;display:grid;gap:10px}
+.approve-row{display:flex;gap:10px;align-items:flex-start;font-size:14px;background:var(--panel);border-radius:10px;padding:10px 12px}
+.approve-row input{margin-top:4px}
+.approve-row small{display:block;font-size:12px;font-weight:600}
+.approve .acts{justify-content:flex-start}
+.hr-input{display:flex;gap:10px;align-items:flex-end;padding:12px 14px;border-top:1px solid var(--line)}
+.hr-input textarea{flex:1;resize:none;border:1px solid var(--line);background:var(--panel);border-radius:12px;padding:10px 12px;font-size:16px;max-height:160px}
+.btn:disabled{opacity:.5;cursor:not-allowed}
+@media(max-width:860px){.hr{grid-template-columns:minmax(0,1fr);height:auto}.hr-list{max-height:200px}.hr-main{height:calc(100vh - 140px)}.hr-ideas{grid-template-columns:minmax(0,1fr)}}
