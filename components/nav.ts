@@ -1,12 +1,15 @@
 import type { Role } from '@prisma/client'
 import type { IconName } from './icon'
+import type { Permission } from '@/lib/permissions'
 
-export type NavLink = { href: string; label: string; min?: Role }
-export type NavGroup = { label: string; icon: IconName; href?: string; min?: Role; kids?: NavLink[] }
+export type NavLink = { href: string; label: string; min?: Role; cap?: Permission }
+export type NavGroup = { label: string; icon: IconName; href?: string; min?: Role; cap?: Permission; kids?: NavLink[] }
 
 export const NAV: NavGroup[] = [
   { label: 'Home', icon: 'home', href: '/' },
   { label: 'HR director', icon: 'chat', href: '/assistant' },
+  { label: 'Approvals', icon: 'check', href: '/approvals' },
+  { label: 'Workflows', icon: 'flow', href: '/workflows', min: 'MANAGER' },
   {
     label: 'People', icon: 'people', kids: [
       { href: '/people', label: 'Directory' },
@@ -27,18 +30,19 @@ export const NAV: NavGroup[] = [
     ],
   },
   {
-    label: 'Payroll', icon: 'pay', min: 'ADMIN', kids: [
+    label: 'Payroll', icon: 'pay', cap: 'finance.pay', kids: [
       { href: '/payroll', label: 'Payroll cycles' },
       { href: '/m/tax-documents', label: 'Tax documents' },
       { href: '/m/payroll-reports', label: 'Payroll reports' },
-      { href: '/m/general-ledger', label: 'General ledger' },
     ],
   },
   {
-    label: 'Finance', icon: 'fin', min: 'ADMIN', kids: [
-      { href: '/invoices', label: 'Invoices' },
-      { href: '/m/transactions', label: 'Transactions' },
-      { href: '/m/balances', label: 'Balances' },
+    label: 'Finance', icon: 'fin', kids: [
+      { href: '/finance/expenses', label: 'Expenses' },
+      { href: '/finance/bills', label: 'Bills and vendors', cap: 'finance.view' },
+      { href: '/invoices', label: 'Invoices', cap: 'finance.pay' },
+      { href: '/finance/budgets', label: 'Budgets', cap: 'finance.view' },
+      { href: '/finance/ledger', label: 'General ledger', cap: 'finance.view' },
     ],
   },
   { label: 'Engage', icon: 'heart', href: '/m/engage' },
@@ -49,16 +53,22 @@ export const NAV: NavGroup[] = [
     ],
   },
   {
-    label: 'IT', icon: 'it', min: 'ADMIN', kids: [
-      { href: '/m/assets', label: 'Assets' },
-      { href: '/m/device-shipments', label: 'Device shipments' },
-      { href: '/m/software', label: 'Software management' },
+    label: 'IT', icon: 'it', kids: [
+      { href: '/it/apps', label: 'Apps and access' },
+      { href: '/it/devices', label: 'Devices', cap: 'it.manage' },
     ],
   },
   {
     label: 'Analytics', icon: 'chart', min: 'MANAGER', kids: [
       { href: '/m/analytics', label: 'Analytics overview' },
       { href: '/m/reports', label: 'Reports' },
+    ],
+  },
+  {
+    label: 'Admin', icon: 'lock', kids: [
+      { href: '/settings/access', label: 'Access and permissions', cap: 'access.manage' },
+      { href: '/settings/integrations', label: 'Integrations', cap: 'access.manage' },
+      { href: '/audit', label: 'Audit log', cap: 'audit.view' },
     ],
   },
 ]

@@ -1,7 +1,8 @@
 import Link from 'next/link'
 import { notFound } from 'next/navigation'
 import { Icon } from '@/components/icon'
-import { can, requireRole } from '@/lib/auth'
+import { requirePermission } from '@/lib/auth'
+import { has } from '@/lib/permissions'
 import { db } from '@/lib/db'
 import { toDateOnly } from '@/lib/dates'
 import { PersonForm } from '../../person-form'
@@ -9,7 +10,7 @@ import { PersonForm } from '../../person-form'
 export const metadata = { title: 'Edit person' }
 
 export default async function EditPerson({ params }: { params: Promise<{ id: string }> }) {
-  const me = await requireRole('MANAGER')
+  const me = await requirePermission('people.manage')
   const { id } = await params
   const [p, managers] = await Promise.all([
     db.employee.findUnique({ where: { id } }),
@@ -24,7 +25,7 @@ export default async function EditPerson({ params }: { params: Promise<{ id: str
     <>
       <Link className="back" href={`/people/${id}`}><Icon name="left" size={16} />{p.name}</Link>
       <div className="head"><h1>Edit {p.name}</h1></div>
-      <div className="card formcard"><PersonForm person={person} managers={managers} showPay={can(me, 'ADMIN')} /></div>
+      <div className="card formcard"><PersonForm person={person} managers={managers} showPay={has(me, 'pay.manage')} /></div>
     </>
   )
 }

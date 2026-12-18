@@ -22,12 +22,51 @@ Befound's in-house HR, payroll and EOR operations platform.
 
 Sidebar items under `/m/...` (benefits, ATS, compensation, IT and so on) are placeholders for the next modules.
 
+## One platform for HR, finance and IT
+
+Everything sits on one shared foundation instead of separate modules:
+
+- **One record.** People, pay, devices, app accounts, expenses and bills all hang off the same employee and org data.
+- **One login and permission system** (`lib/permissions.ts`). Roles give the basics; admins can grant extra permissions (finance approver, payroll releaser, IT owner, audit reader) under Admin › Access and permissions.
+- **One audit trail** (`lib/audit.ts`, Admin › Audit log). Every change to people, money and access, and every workflow step, is recorded.
+- **One workflow engine** (`lib/workflow/`). Business events (`lib/events.ts`) start workflows whose steps belong to HR, finance or IT. Rule-based steps run automatically; money, access and final decisions wait for a named person under **Approvals**.
+
+| Event | What happens |
+| --- | --- |
+| New hire | HR record opened, contract and first-week tasks for HR, finance approves pay, added to payroll, standard app accounts created, laptop reserved and shipped, marked active on the start date |
+| Offboarding | Reports moved, finance approves final pay, exit conversation, on the last day app access and the login are revoked, equipment return requested and confirmed, removed from payroll |
+| Team change | New department's standard apps added, IT reviews leftover access |
+| Pay change | Never applied directly: a finance approver (not the requester) approves, then payroll updates |
+| Expense | Policy check, manager approves, finance too if over the limit, reimbursed with the next payroll |
+| Vendor bank details | Payments held, call-back task, second-person approval |
+| Bill | Duplicate and vendor check, finance approves, a second person releases payment, posted to the ledger |
+| Access request | Standard apps granted at once, sensitive ones need IT approval |
+
+Finance pages: Expenses, Bills and vendors, Budgets (run-rate cost per department vs budget), General ledger (posted automatically when payroll, bills and invoices are paid). IT pages: Apps and access, Devices.
+
+Four-eyes rule: on pay changes, vendor bank changes and payment release, the person who started it can't approve it if anyone else has the permission. Currency conversion uses fixed planning rates in `lib/money.ts`; connect a rates feed before using totals for real payments.
+
+## Outside connections
+
+Admin › Integrations shows each one, which environment variables are set or missing, and a Test connection button. Without keys, a step does nothing outside Befound and its note says what to do by hand; approvals are the same either way. Every outside record (account, signature request, transfer) is saved so a retry never repeats it.
+
+| Service | What it does | Keys |
+| --- | --- | --- |
+| Google Workspace | Creates accounts for new hires (random password, change at first sign-in) and suspends them on a leaver's last day. Only for work emails on `GOOGLE_DOMAIN`. | `GOOGLE_SERVICE_ACCOUNT_EMAIL`, `GOOGLE_SERVICE_ACCOUNT_KEY`, `GOOGLE_ADMIN_EMAIL`, `GOOGLE_DOMAIN` |
+| Slack | Creates and deactivates accounts via SCIM. Needs Business+ or Enterprise Grid. | `SLACK_SCIM_TOKEN` |
+| Dropbox Sign | Sends the contract uploaded under Documents for signature when onboarding starts, then files the signed PDF. Test mode until `DROPBOX_SIGN_TEST_MODE=false`. | `DROPBOX_SIGN_API_KEY` |
+| Wise Business | Pays a bill when the second approver releases it, and on payroll release pays contractors and expense reimbursements to their Wise recipient. EOR and employee salaries stay with your EOR or payroll provider. Sandbox until `WISE_ENV=production`; transfers wait for someone to fund them in Wise unless `WISE_AUTO_FUND=true`. | `WISE_API_TOKEN`, `WISE_PROFILE_ID` |
+
+**Scheduled steps** (a hire activated on their start date, a leaver's access removed on their last day) run when anyone opens Befound, and every morning at 05:00 UTC through Vercel Cron (`vercel.json` → `/api/cron`). Set `CRON_SECRET` in Vercel so the daily run is allowed; without it only page visits trigger them.
+
+Which apps create real accounts is set per app under IT › Apps and access (Account system). Wise recipient ids are stored on vendors and people; changing one goes through the same approval as a bank or pay change.
+
 ## HR director assistant
 
 `/assistant` is a chat with an AI HR director built on the Claude API (`claude-opus-5-5`, adaptive thinking, medium effort). It works on the app's own data through 21 tools in `lib/agent/tools.ts`:
 
 - **Reads** (run straight away): directory search, profiles, time off, documents (and reading text documents such as policies), workforce numbers, payroll cycles, invoices, tasks.
-- **Changes** (always shown as an approval card first, nothing changes until the person clicks Approve): onboard a new hire with a dated checklist, update a profile, offboard someone (disable login, move reports, offboarding tasks), request or decide time off, open, approve and mark payroll paid, write and save documents (offer letters, contracts, policies), add or tick off tasks, post announcements.
+- **Changes** (always shown as an approval card first, nothing changes until the person clicks Approve): onboard a new hire with a dated checklist, update a profile, offboard someone (disable login, move reports, offboarding tasks), request or decide time off, open, approve and release payroll (same rules as the payroll page: a second person releases, Wise pays when connected), write and save documents (offer letters, contracts, policies), add or tick off tasks, post announcements.
 
 **Roles:** the assistant only gets the tools the signed-in person's role allows (employees 6, managers 14, admins 21), and every tool checks permissions again when it runs, using the same rules as the pages (pay is admin-only; employees only see and request their own time off and documents; managers decide their own reports' time off).
 
@@ -49,6 +88,7 @@ Sample logins after seeding (password `befound-demo`, or `SEED_PASSWORD` if set)
 
 - `admin@befound.example`: Admin
 - `amara@befound.example`: Manager
+- `priya@befound.example`: Manager with finance approver permissions
 - `diego@befound.example`: Employee
 
 ## Deploy
