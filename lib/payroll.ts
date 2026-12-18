@@ -9,6 +9,7 @@ import { audit, type Actor } from '@/lib/audit'
 import { has, type Principal } from '@/lib/permissions'
 import { bookPayroll, recomputeOpenPayroll } from '@/lib/ops'
 import { payPayroll } from '@/lib/integrations'
+import { soloApprovalOn } from '@/lib/settings'
 
 type Who = Principal & { id: string; name: string }
 const actor = (u: Who): Actor => ({ id: u.id, name: u.name })
@@ -30,6 +31,7 @@ export async function releasePayrollCycle(id: string, u: Who): Promise<{ ok: str
   if (c.approvedById === u.id) {
     const others = (await db.user.findMany({ where: { disabled: false, NOT: { id: u.id } }, select: { role: true, grants: true } })).filter((x) => has(x, 'finance.pay'))
     if (others.length) return { error: 'You approved this payroll, so someone else has to release it.' }
+    if (!(await soloApprovalOn())) return { error: 'You approved this payroll and no one else can release it. Give a second person payroll permission under Admin › Access, or turn on small-team approvals there.' }
   }
   let payout
   try { payout = await payPayroll(c) } catch (e) { return { error: e instanceof Error ? e.message : 'Payments failed.' } }

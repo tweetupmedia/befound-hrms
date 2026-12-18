@@ -1,4 +1,5 @@
 import 'server-only'
+import { ensureRates } from '@/lib/fx'
 import Anthropic from '@anthropic-ai/sdk'
 import { Prisma } from '@prisma/client'
 import { db } from '@/lib/db'
@@ -122,6 +123,7 @@ export async function listChats(me: SessionUser) {
 
 /** A new message from the person. Any pending changes are treated as declined. */
 export async function send(id: string | null, text: string, me: SessionUser): Promise<ChatView> {
+  await ensureRates()
   let c = id ? await load(id, me) : null
   if (!c) {
     const row = await db.agentConversation.create({ data: { userId: me.id, title: text.replace(/\s+/g, ' ').slice(0, 70) } })
@@ -136,6 +138,7 @@ export async function send(id: string | null, text: string, me: SessionUser): Pr
 
 /** The person approved or declined the pending changes. */
 export async function decide(id: string, approved: string[], me: SessionUser): Promise<ChatView> {
+  await ensureRates()
   const c = await load(id, me)
   if (!c) throw new Busy('That conversation no longer exists.')
   if (!c.pending) return view(c)

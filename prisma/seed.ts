@@ -40,7 +40,7 @@ async function main() {
   await db.$transaction([
     db.auditEvent.deleteMany(), db.workflowRun.deleteMany(), db.ledgerEntry.deleteMany(), db.appAccess.deleteMany(),
     db.softwareApp.deleteMany(), db.asset.deleteMany(), db.bill.deleteMany(), db.vendor.deleteMany(), db.expenseClaim.deleteMany(),
-    db.budget.deleteMany(), db.externalLink.deleteMany(),
+    db.budget.deleteMany(), db.externalLink.deleteMany(), db.loginAttempt.deleteMany(), db.orgSetting.deleteMany(),
     db.session.deleteMany(), db.user.deleteMany(), db.document.deleteMany(), db.leaveRequest.deleteMany(),
     db.employee.deleteMany(), db.payrollCycle.deleteMany(), db.invoice.deleteMany(), db.task.deleteMany(),
     db.announcement.deleteMany(),

@@ -1,13 +1,17 @@
 'use server'
 
 import { revalidatePath } from 'next/cache'
+import { ensureRates, refreshRates } from '@/lib/fx'
+import { recomputeOpenPayroll } from '@/lib/ops'
 import { z } from 'zod'
 import { db } from '@/lib/db'
 import { requirePermission, requireUser } from '@/lib/auth'
 import { actorOf, audit } from '@/lib/audit'
 import { emit } from '@/lib/events'
 import { actOnStep, cancelRun, type Decision } from '@/lib/workflow/engine'
-import { has, isPermission, type Permission } from '@/lib/permissions'
+import { has, isPermission, permissionsOf, type Permission } from '@/lib/permissions'
+import { setSetting } from '@/lib/settings'
+import { label } from '@/lib/format'
 import { parseDateOnly, todayUtc } from '@/lib/dates'
 import { EXPENSE_CATEGORIES, expensePolicy, toUsd } from '@/lib/money'
 import type { FormState } from './actions'
@@ -72,6 +76,7 @@ export async function submitExpense(_: FormState, form: FormData): Promise<FormS
   if (!me.employeeId) return { error: 'Your login isn’t linked to an employee profile, so there’s no one to reimburse.' }
   const p = Expense.safeParse(fd(form))
   if (!p.success) return { error: p.error.issues[0].message }
+  await ensureRates()
   const usd = toUsd(p.data.amount, p.data.currency)
   if (usd == null) return { error: `Befound doesn’t have a rate for ${p.data.currency} yet. Use USD or a major currency.` }
   const spentOn = parseDateOnly(p.data.spentOn)
@@ -219,6 +224,15 @@ export async function testIntegration(_: FormState, form: FormData): Promise<For
   } catch (e) { return fail(e) }
 }
 
+export async function refreshFx(): Promise<FormState> {
+  const me = await requirePermission('access.manage')
+  const r = await refreshRates()
+  if ('error' in r) return { error: r.error }
+  await recomputeOpenPayroll()
+  await audit({ actor: actorOf(me), action: 'fx.refreshed', area: 'FINANCE', entityType: 'FxRate', entityId: 'all', summary: `Refreshed exchange rates (${r.updated} currencies)` })
+  return done(`Updated ${r.updated} currencies.`)
+}
+
 export async function setAppProvider(_: FormState, form: FormData): Promise<FormState> {
   const me = await requirePermission('it.manage')
   const id = String(form.get('appId'))
@@ -241,11 +255,35 @@ export async function updateUserAccess(_: FormState, form: FormData): Promise<Fo
   const u = await db.user.findUnique({ where: { id: userId } })
   if (!u) return { error: 'That login no longer exists.' }
   if (u.id === me.id && (role.data !== 'ADMIN' && !grants.includes('access.manage') || disabled)) return { error: 'You can’t remove your own access to this page.' }
+  const before = permissionsOf(u)
+  const after = permissionsOf({ role: role.data, grants })
+  const added = [...after].filter((p) => !before.has(p))
+  const reEnabled = u.disabled && !disabled
+  const summary = `role ${label(role.data)}; extra permissions: ${grants.join(', ') || 'none'}${disabled ? '; login off' : ''}`
+  // Taking access away (or turning a login off) happens at once. Giving more needs a second admin.
+  let note = ''
+  if (added.length || reEnabled) {
+    if (u.id === me.id) return { error: 'You can’t give yourself more access. Ask another admin.' }
+    const approvers = (await db.user.findMany({ where: { disabled: false, id: { notIn: [me.id, u.id] } }, select: { role: true, grants: true } })).filter((x) => has(x, 'access.manage'))
+    if (approvers.length) {
+      try {
+        await emit({ type: 'user.access_change_requested', userId, role: role.data, grants, disabled, summary: `${summary}${added.length ? ` (adds ${added.join(', ')})` : ''}${reEnabled ? ' (login back on)' : ''}` }, actorOf(me))
+      } catch (e) { return fail(e) }
+      return done(`Sent for approval. Another admin has to approve before ${u.name} gets the new access.`)
+    }
+    // No other admin yet (e.g. adding the second one), so it can't wait for approval.
+    note = ' (no other admin could approve)'
+  }
   await db.user.update({ where: { id: userId }, data: { role: role.data, grants, disabled } })
   if (disabled) await db.session.deleteMany({ where: { userId } })
-  await audit({
-    actor: actorOf(me), action: 'user.access_changed', entityType: 'User', entityId: userId,
-    summary: `${u.name}: role ${u.role} → ${role.data}; extra permissions: ${grants.join(', ') || 'none'}${disabled ? '; login turned off' : ''}`,
-  })
-  return done(`Saved ${u.name}’s access.`)
+  await audit({ actor: actorOf(me), action: 'user.access_changed', area: 'IT', entityType: 'User', entityId: userId, summary: `${u.name}: role ${u.role} → ${role.data}; extra permissions: ${grants.join(', ') || 'none'}${disabled ? '; login turned off' : ''}${note}` })
+  return done(`Saved ${u.name}’s access${note}.`)
+}
+
+export async function setSoloApproval(_: FormState, form: FormData): Promise<FormState> {
+  const me = await requirePermission('access.manage')
+  const on = form.get('on') === 'on'
+  await setSetting('solo_approval', on ? 'true' : 'false', me.name)
+  await audit({ actor: actorOf(me), action: 'setting.solo_approval', area: 'FINANCE', entityType: 'OrgSetting', entityId: 'solo_approval', summary: on ? 'Turned on small-team approvals: the requester may approve payments when no one else can' : 'Turned off small-team approvals' })
+  return done(on ? 'Small-team approvals on.' : 'Small-team approvals off. Payments always need a second person.')
 }

@@ -1,4 +1,5 @@
 import { Shell } from '@/components/shell'
+import { ensureRates } from '@/lib/fx'
 import { NAV, type NavGroup } from '@/components/nav'
 import { can, requireUser } from '@/lib/auth'
 import { db } from '@/lib/db'
@@ -17,7 +18,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
     .filter((g) => g.href || g.kids?.length)
 
   // Run any automatic workflow steps that were scheduled for today (e.g. a leaver's access removal).
-  await sweepDue(actorOf(me))
+  await Promise.all([sweepDue(actorOf(me)), ensureRates()])
   const notes: { text: string; when: string; href: string }[] = []
   const waiting = (await inboxFor(me, 50)).length
   if (waiting) notes.push({ text: `${waiting} approval${waiting > 1 ? 's or tasks are' : ' or task is'} waiting for you`, when: 'Now', href: '/approvals' })

@@ -12,6 +12,8 @@ import { has, type Permission, type Principal } from '@/lib/permissions'
 import { fmtDate, todayUtc } from '@/lib/dates'
 import { DEFINITIONS } from './definitions'
 import { isComplete, readySteps, resolveAfter } from './plan'
+import { soloApprovalOn } from '@/lib/settings'
+import { notifyStep } from '@/lib/notify'
 import { StepError, type AutoResult, type Data, type RunCtx, type StepDef, type WorkflowDef } from './types'
 
 export type User = Principal & { id: string; name: string }
@@ -84,6 +86,7 @@ async function runAuto(run: WorkflowRun, step: WorkflowStep, actor: Actor) {
     const msg = e instanceof Error ? e.message : String(e)
     await db.workflowStep.update({ where: { id: step.id }, data: { status: 'FAILED', note: msg.slice(0, 500) } })
     await audit({ actor: SYSTEM, action: 'step.failed', area: step.area, entityType: 'WorkflowRun', entityId: run.id, summary: `${step.title} failed: ${msg}` })
+    await notifyStep(step.id, 'failed')
   }
 }
 
@@ -105,6 +108,7 @@ export async function advance(runId: string, actor: Actor) {
       const step = run.steps.find((s) => s.key === key)!
       if (step.mode !== 'AUTO') {
         await db.workflowStep.update({ where: { id: step.id }, data: { status: 'WAITING' } })
+        await notifyStep(step.id, 'waiting')
       } else if (step.dueDate && step.dueDate > today) {
         await db.workflowStep.update({ where: { id: step.id }, data: { status: 'WAITING', note: `Scheduled for ${fmtDate(step.dueDate)}` } })
       } else {
@@ -146,7 +150,7 @@ export async function canAct(u: User, step: WorkflowStep, run: WorkflowRun & { e
   const approver = step.approver ?? AREA_OWNER[step.area]
   const managerId = run.employee !== undefined ? run.employee?.managerId : (run.employeeId ? (await db.employee.findUnique({ where: { id: run.employeeId } }))?.managerId : null)
 
-  if (step.mode === 'APPROVAL' && run.employeeId && run.employeeId === u.employeeId) return { ok: false, reason: 'You can’t approve your own request.' }
+  if (step.mode === 'APPROVAL' && ((run.employeeId && run.employeeId === u.employeeId) || (run.subjectType === 'User' && run.subjectId === u.id))) return { ok: false, reason: 'You can’t approve your own request.' }
 
   let perm: Permission
   if (approver === 'manager') {
@@ -159,7 +163,11 @@ export async function canAct(u: User, step: WorkflowStep, run: WorkflowRun & { e
 
   if (step.fourEyes && run.startedById === u.id) {
     if (await othersWith(perm, u.id)) return { ok: false, reason: 'You started this, so someone else has to approve it.' }
-    return { ok: true, note: 'Approved by the requester because no one else has this permission.' }
+    // Nobody else can approve. The first extra admin has to be possible, so permission
+    // changes go through; payments only when an admin turned on small-team approvals.
+    if (run.kind === 'ACCESS_CHANGE') return { ok: true, note: 'Approved by the requester because no other admin exists yet.' }
+    if (await soloApprovalOn()) return { ok: true, note: 'Approved by the requester under small-team approvals (no one else has this permission).' }
+    return { ok: false, reason: `You started this and no one else can approve it. Give a second person “${perm}” under Admin › Access, or turn on small-team approvals there.` }
   }
   return { ok: true }
 }
@@ -260,4 +268,23 @@ export async function inboxFor(u: User, limit = 100) {
     if (out.length >= limit) break
   }
   return out
+}
+
+/** Run a waiting automatic step now, on behalf of the system (a webhook, the daily run). */
+export async function runStepNow(runId: string, key: string, actor: Actor = SYSTEM) {
+  const step = await db.workflowStep.findUnique({ where: { runId_key: { runId, key } }, include: { run: true } })
+  if (!step || step.mode !== 'AUTO' || step.status !== 'WAITING' || step.run.status !== 'RUNNING') return false
+  const claimed = await db.workflowStep.updateMany({ where: { id: step.id, status: 'WAITING' }, data: { status: 'PENDING' } })
+  if (!claimed.count) return false
+  await runAuto(step.run, { ...step, status: 'PENDING' }, actor)
+  await advance(runId, actor)
+  return true
+}
+
+/** Re-check onboarding contracts still waiting for signatures (daily, in case a webhook was missed). */
+export async function recheckContracts(actor: Actor = SYSTEM) {
+  const waiting = await db.workflowStep.findMany({ where: { key: 'contract', mode: 'AUTO', status: 'WAITING', run: { kind: 'ONBOARDING', status: 'RUNNING' }, NOT: { note: { startsWith: 'Scheduled' } } }, select: { runId: true }, take: 50 })
+  let n = 0
+  for (const s of waiting) if (await runStepNow(s.runId, 'contract', actor)) n++
+  return n
 }

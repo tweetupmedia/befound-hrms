@@ -365,8 +365,31 @@ const accessRequest: WorkflowDef = {
   },
 }
 
+/* ---------------------------------------------------------------- access */
+
+const accessChange: WorkflowDef = {
+  kind: 'ACCESS_CHANGE', area: 'IT', label: 'Permission change',
+  title: (v) => `Give ${v.data.userName} more access`,
+  steps: [
+    {
+      key: 'approve', area: 'IT', mode: 'APPROVAL', approver: 'access.manage', fourEyes: true,
+      title: (v) => `Approve: ${v.data.summary}`,
+    },
+    {
+      key: 'apply', title: 'Apply the new access', area: 'IT', mode: 'AUTO', approver: 'access.manage',
+      async run({ run, data }) {
+        const u = need(await db.user.findUnique({ where: { id: run.subjectId } }), 'The login')
+        await db.user.update({ where: { id: u.id }, data: { role: data.role, grants: data.grants, disabled: Boolean(data.disabled) } })
+        if (data.disabled) await db.session.deleteMany({ where: { userId: u.id } })
+        return `${u.name} now has: ${data.summary}`
+      },
+    },
+  ],
+}
+
 export const DEFINITIONS: Partial<Record<WorkflowKind, WorkflowDef>> = {
   ONBOARDING: onboarding, OFFBOARDING: offboarding, ROLE_CHANGE: roleChange, PAY_CHANGE: payChange,
   EXPENSE: expense, VENDOR_BANK_CHANGE: vendorBank, BILL_PAYMENT: billPayment, ACCESS_REQUEST: accessRequest,
+  ACCESS_CHANGE: accessChange,
 }
 
