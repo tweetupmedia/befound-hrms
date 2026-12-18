@@ -239,6 +239,7 @@ enum WorkflowKind {
   ACCESS_REQUEST
   VENDOR_BANK_CHANGE
   BILL_PAYMENT
+  ACCESS_CHANGE
 }
 
 enum RunStatus {
@@ -486,4 +487,32 @@ model ExternalLink {
 
   @@unique([system, entityType, entityId, purpose])
   @@index([entityType, entityId])
+}
+
+/// Sign-in attempts, kept to slow down password guessing (lib/login-limit.ts).
+model LoginAttempt {
+  id        String   @id @default(cuid())
+  email     String
+  ip        String
+  ok        Boolean
+  createdAt DateTime @default(now())
+
+  @@index([email, createdAt])
+  @@index([ip, createdAt])
+}
+
+/// Latest exchange rates (USD per unit), refreshed daily (lib/fx.ts).
+model FxRate {
+  currency String   @id
+  usdPer   Decimal  @db.Decimal(20, 10)
+  asOf     DateTime
+  source   String
+}
+
+/// Company-wide switches set by admins, e.g. "solo_approval".
+model OrgSetting {
+  key       String   @id
+  value     String
+  updatedBy String?
+  updatedAt DateTime @updatedAt
 }

@@ -44,7 +44,15 @@ Everything sits on one shared foundation instead of separate modules:
 
 Finance pages: Expenses, Bills and vendors, Budgets (run-rate cost per department vs budget), General ledger (posted automatically when payroll, bills and invoices are paid). IT pages: Apps and access, Devices.
 
-Four-eyes rule: on pay changes, vendor bank changes and payment release, the person who started it can't approve it if anyone else has the permission. Currency conversion uses fixed planning rates in `lib/money.ts`; connect a rates feed before using totals for real payments.
+Four-eyes rule: on pay changes, vendor bank changes, payment release and payroll release, the person who started it can't approve it. If nobody else has the permission the step waits, unless an admin turns on **small-team approvals** (Admin › Access), which lets the requester approve and records that in the audit log.
+
+Permission changes: taking access away (or turning a login off) applies at once. Giving someone more access starts an approval that another admin must approve; while there is only one admin, the change applies straight away so the second admin can be added.
+
+Exchange rates: daily live rates from [ExchangeRate-API](https://www.exchangerate-api.com) (free, no key) are stored in `FxRate` and used for every USD conversion; any currency without a live rate falls back to the planning rates in `lib/money.ts`. `FX_LIVE=false` turns fetching off.
+
+Accounting export: General ledger › Export downloads a journal CSV for QuickBooks Online or Xero. Map Befound account names to your chart of accounts with `ACCOUNTING_ACCOUNT_CODES` (JSON).
+
+Sign-in limit: five wrong passwords for one email, or thirty from one address, within 15 minutes lock sign-in for that email or address for the rest of the window. Lockouts are in the audit log.
 
 ## Outside connections
 
@@ -57,7 +65,11 @@ Admin › Integrations shows each one, which environment variables are set or mi
 | Dropbox Sign | Sends the contract uploaded under Documents for signature when onboarding starts, then files the signed PDF. Test mode until `DROPBOX_SIGN_TEST_MODE=false`. | `DROPBOX_SIGN_API_KEY` |
 | Wise Business | Pays a bill when the second approver releases it, and on payroll release pays contractors and expense reimbursements to their Wise recipient. EOR and employee salaries stay with your EOR or payroll provider. Sandbox until `WISE_ENV=production`; transfers wait for someone to fund them in Wise unless `WISE_AUTO_FUND=true`. | `WISE_API_TOKEN`, `WISE_PROFILE_ID` |
 
-**Scheduled steps** (a hire activated on their start date, a leaver's access removed on their last day) run when anyone opens Befound, and every morning at 05:00 UTC through Vercel Cron (`vercel.json` → `/api/cron`). Set `CRON_SECRET` in Vercel so the daily run is allowed; without it only page visits trigger them.
+**Daily run** at 05:00 UTC through Vercel Cron (`vercel.json` → `/api/cron`): scheduled steps (a hire activated on their start date, a leaver's access removed on their last day), exchange rates, a re-check of contracts out for signature, and clean-up of old sign-in attempts. Set `CRON_SECRET` in Vercel so the run is allowed; without it scheduled steps only run when someone opens Befound.
+
+**Signed contracts:** set the Dropbox Sign account callback to `https://<your Befound address>/api/webhooks/dropbox-sign`. Events are verified with your API key; when everyone has signed, the onboarding step completes and the signed PDF is filed at once.
+
+**Alerts:** when an approval or task starts waiting, or a step fails, Befound emails everyone who can act (Resend: `RESEND_API_KEY`, `ALERT_EMAIL_FROM`) and/or posts to a Slack channel (`SLACK_ALERT_WEBHOOK_URL`). `APP_URL` makes the messages link to the step. Each is optional; one alert per step.
 
 Which apps create real accounts is set per app under IT › Apps and access (Account system). Wise recipient ids are stored on vendors and people; changing one goes through the same approval as a bank or pay change.
 

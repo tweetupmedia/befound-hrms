@@ -185,3 +185,44 @@ run('payroll release (database)', () => {
     }
   })
 })
+
+run('permission changes and sign-in limits (database)', () => {
+  it('needs a second admin to give more access', async () => {
+    const mk = async (k: string, grants: string[]) => {
+      const u = await db.user.create({ data: { email: email(`a${k}`), name: `User a${k}`, role: 'EMPLOYEE', grants, passwordHash: 'x' } })
+      return { id: u.id, name: u.name, role: u.role, grants: u.grants, employeeId: null } as User
+    }
+    const a = await mk('1', ['access.manage']), b = await mk('2', ['access.manage']), target = await mk('3', [])
+    const r = (await emit({ type: 'user.access_change_requested', userId: target.id, role: 'EMPLOYEE', grants: ['finance.pay'], disabled: false, summary: 'adds finance.pay' }, a))!
+    try {
+      const s = await db.workflowStep.findUniqueOrThrow({ where: { runId_key: { runId: r.id, key: 'approve' } } })
+      expect(await actOnStep(s.id, 'approve', a)).toEqual({ error: 'You started this, so someone else has to approve it.' })
+      expect(await actOnStep(s.id, 'approve', { ...target, grants: ['access.manage'] })).toEqual({ error: 'You can’t approve your own request.' })
+      expect(await actOnStep(s.id, 'approve', b)).toEqual({ ok: true })
+      expect((await db.user.findUniqueOrThrow({ where: { id: target.id } })).grants).toEqual(['finance.pay'])
+    } finally {
+      await db.auditEvent.deleteMany({ where: { entityId: { in: [r.id, target.id] } } })
+      await db.workflowRun.delete({ where: { id: r.id } })
+    }
+  })
+
+  it('locks sign-in after five wrong passwords and resets on success', async () => {
+    const { lockedFor, recordAttempt } = await import('../lib/login-limit')
+    const who = email('login'), ip = `ip-${tag}`
+    try {
+      for (let i = 0; i < 4; i++) await recordAttempt(who, ip, false)
+      expect(await lockedFor(who, ip)).toBe(0)
+      await recordAttempt(who, ip, false)
+      expect(await lockedFor(who, ip)).toBeGreaterThan(0)
+      expect(await lockedFor(email('other'), `ip2-${tag}`)).toBe(0)
+      await db.loginAttempt.deleteMany({ where: { email: who } })
+      for (let i = 0; i < 3; i++) await recordAttempt(who, ip, false)
+      await recordAttempt(who, ip, true)
+      for (let i = 0; i < 3; i++) await recordAttempt(who, ip, false)
+      expect(await lockedFor(who, ip)).toBe(0) // count restarts after a correct password
+    } finally {
+      await db.loginAttempt.deleteMany({ where: { email: who } })
+      await db.auditEvent.deleteMany({ where: { entityId: who } })
+    }
+  })
+})

@@ -21,7 +21,8 @@ export function Shell({
   const path = usePathname()
   const router = useRouter()
   const [drawer, setDrawer] = useState(false)
-  const [closed, setClosed] = useState<Record<string, boolean>>({})
+  // Groups start folded so the sidebar stays calm; the one holding the current page is open.
+  const [opened, setOpened] = useState<Record<string, boolean>>({})
   const [pop, setPop] = useState<'notes' | 'me' | null>(null)
   const [q, setQ] = useState('')
   const [hits, setHits] = useState<Hit[]>([])
@@ -49,7 +50,7 @@ export function Shell({
     return () => { clearTimeout(t); ctl.abort() }
   }, [q])
 
-  const toggle = (g: string) => setClosed((c) => ({ ...c, [g]: !c[g] }))
+  const toggle = (g: string) => setOpened((c) => ({ ...c, [g]: !c[g] }))
   const shown = q.trim() ? hits : []
   const closeOnLink = (e: React.MouseEvent) => { if ((e.target as HTMLElement).closest('a')) { setDrawer(false); setPop(null) } }
   const go = (h?: Hit) => { if (!h) return; setQ(''); input.current?.blur(); router.push(h.href) }
@@ -119,7 +120,7 @@ export function Shell({
               <div key={g.label}>
                 {(() => {
                   const has = g.kids!.some((k) => isOn(k.href))
-                  const c = closed[g.label] && !has
+                  const c = !opened[g.label] && !has
                   return (
                     <>
                       <button className={`grp ${c ? 'closed' : ''}`} aria-expanded={!c} onClick={() => toggle(g.label)}>

@@ -11,19 +11,20 @@ import * as google from './google'
 import * as slack from './slack'
 import * as esign from './esign'
 import * as wise from './wise'
+import * as alerts from './alerts'
 
 export { IntegrationError } from './core'
-export const INTEGRATIONS: IntegrationInfo[] = [google.GOOGLE, slack.SLACK, esign.ESIGN, wise.WISE]
+export const INTEGRATIONS: IntegrationInfo[] = [google.GOOGLE, slack.SLACK, esign.ESIGN, wise.WISE, alerts.EMAIL_ALERTS, alerts.SLACK_ALERTS]
 export const PROVIDERS: Record<string, { info: IntegrationInfo; ready: () => boolean }> = {
   google: { info: google.GOOGLE, ready: google.googleReady },
   slack: { info: slack.SLACK, ready: slack.slackReady },
 }
 
 export async function testConnection(key: string): Promise<string> {
-  const fn = { google: google.ping, slack: slack.ping, esign: esign.ping, wise: wise.ping }[key]
+  const fn = { google: google.ping, slack: slack.ping, esign: esign.ping, wise: wise.ping, email: alerts.pingEmail, slack_alerts: alerts.pingSlack }[key]
   const info = INTEGRATIONS.find((i) => i.key === key)
   if (!fn || !info) throw new IntegrationError('Unknown integration.')
-  if (!{ google: google.googleReady, slack: slack.slackReady, esign: esign.esignReady, wise: wise.wiseReady }[key]!()) throw new IntegrationError(notConnected(info, 'there’s nothing to test yet'))
+  if (!{ google: google.googleReady, slack: slack.slackReady, esign: esign.esignReady, wise: wise.wiseReady, email: alerts.emailReady, slack_alerts: alerts.slackAlertsReady }[key]!()) throw new IntegrationError(notConnected(info, 'there’s nothing to test yet'))
   return fn()
 }
 
@@ -95,7 +96,7 @@ export async function checkContract(e: Person): Promise<ContractState> {
   await saveLink(key, link.externalId, s)
   return s === 'declined'
     ? { state: 'declined', note: `${e.name} declined to sign. Talk to them, then send a new contract.` }
-    : { state: 'waiting', note: `Waiting for ${e.name} to sign. Run again to check.` }
+    : { state: 'waiting', note: `Waiting for ${e.name} to sign. Befound updates this when they sign.` }
 }
 
 /* ------------------------------------------------------------- payments */

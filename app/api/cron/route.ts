@@ -1,9 +1,14 @@
 import { timingSafeEqual } from 'node:crypto'
-import { sweepDue } from '@/lib/workflow/engine'
+import { db } from '@/lib/db'
+import { recheckContracts, sweepDue } from '@/lib/workflow/engine'
+import { refreshRates } from '@/lib/fx'
+import { esignReady } from '@/lib/integrations/esign'
 
 /**
- * Runs scheduled workflow steps (a leaver's access removed on their last day, a
- * hire activated on their start date) even when nobody opens Befound that day.
+ * Daily jobs: runs scheduled workflow steps (a leaver's access removed on their
+ * last day, a hire activated on their start date) even when nobody opens
+ * Befound, refreshes exchange rates, re-checks contracts out for signature and
+ * clears old sign-in attempts.
  * Vercel Cron calls it daily (vercel.json) with `Authorization: Bearer $CRON_SECRET`.
  */
 export const dynamic = 'force-dynamic'
@@ -20,5 +25,8 @@ export async function GET(req: Request) {
     ran += n
     if (n < 20) break
   }
-  return Response.json({ ran })
+  const rates = await refreshRates()
+  const contracts = esignReady() ? await recheckContracts() : 0
+  await db.loginAttempt.deleteMany({ where: { createdAt: { lt: new Date(Date.now() - 30 * 86_400_000) } } })
+  return Response.json({ ran, contracts, rates: 'error' in rates ? rates.error : `${rates.updated} currencies` })
 }

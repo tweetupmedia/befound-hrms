@@ -4,6 +4,7 @@
  * script can use it too.
  */
 import type { Employee } from '@prisma/client'
+import { ensureRates } from './fx'
 import { db } from './db'
 import { audit, type Actor } from './audit'
 import { payrollTotals } from './money'
@@ -20,6 +21,7 @@ export async function openCycle() {
 export async function recomputeOpenPayroll() {
   const cycle = await openCycle()
   if (!cycle) return null
+  await ensureRates()
   const [people, expenses] = await Promise.all([
     db.employee.findMany({ select: { status: true, startDate: true, salaryAmount: true, salaryCurrency: true } }),
     db.expenseClaim.aggregate({ where: { status: 'APPROVED', payrollPeriod: cycle.period }, _sum: { amountUsd: true } }),

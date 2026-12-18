@@ -1,7 +1,7 @@
 /**
  * Currency conversion and payroll maths shared by the app and the seed script.
- * Rates are approximate planning rates (USD per unit), not live FX. Replace them
- * with a rates feed before using totals for real payments.
+ * Live rates (lib/fx.ts) are used when loaded; USD_PER below are fixed planning
+ * rates, the fallback for any currency without a live rate.
  */
 export const USD_PER: Record<string, number> = {
   USD: 1, EUR: 1.08, GBP: 1.27, CAD: 0.73, AUD: 0.66, NZD: 0.6, SGD: 0.74, JPY: 0.0067, INR: 0.012,
@@ -9,9 +9,14 @@ export const USD_PER: Record<string, number> = {
   AED: 0.27, CHF: 1.13, SEK: 0.095, PLN: 0.25, PHP: 0.017, PKR: 0.0036,
 }
 
+let LIVE: Record<string, number> = {}
+/** Set by lib/fx.ts from the stored daily rates. */
+export function setLiveRates(r: Record<string, number>) { LIVE = r }
+export const rateFor = (currency: string): number | undefined => (currency.toUpperCase() === 'USD' ? 1 : LIVE[currency.toUpperCase()] ?? USD_PER[currency.toUpperCase()])
+
 export function toUsd(amount: number, currency: string | null | undefined): number | null {
   if (!currency) return null
-  const r = USD_PER[currency.toUpperCase()]
+  const r = rateFor(currency)
   return r == null ? null : Math.round(amount * r * 100) / 100
 }
 

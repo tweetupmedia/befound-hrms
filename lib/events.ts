@@ -4,7 +4,7 @@
  * that tells HR, finance and IT what to do. Pages, server actions and the HR
  * director all go through this, so the rules live in one place.
  */
-import type { Employee } from '@prisma/client'
+import type { Employee, Role } from '@prisma/client'
 import { db } from './db'
 import { audit, type Actor } from './audit'
 import { startWorkflow } from './workflow/engine'
@@ -18,6 +18,7 @@ export type BusinessEvent =
   | { type: 'access.requested'; employeeId: string; appId: string; reason?: string }
   | { type: 'vendor.bank_change_requested'; vendorId: string; last4: string; recipientId?: string }
   | { type: 'bill.received'; billId: string }
+  | { type: 'user.access_change_requested'; userId: string; role: Role; grants: string[]; disabled: boolean; summary: string }
 
 export type RoleSnapshot = { title: string; department: string; managerId: string | null }
 export const snapshot = (e: Pick<Employee, 'title' | 'department' | 'managerId'>): RoleSnapshot => ({ title: e.title, department: e.department, managerId: e.managerId })
@@ -88,6 +89,12 @@ export async function emit(e: BusinessEvent, actor: Actor) {
       const v = await db.vendor.update({ where: { id: e.vendorId }, data: { pendingBankLast4: e.last4, bankVerified: false } })
       await audit({ actor, action: e.type, area: 'FINANCE', entityType: 'Vendor', entityId: v.id, summary: `New bank details for ${v.name} (ending ${e.last4}); payments held until verified` })
       return startWorkflow({ kind: 'VENDOR_BANK_CHANGE', subjectType: 'Vendor', subjectId: v.id, actor, data: { vendorName: v.name, last4: e.last4, recipientId: e.recipientId ?? null } })
+    }
+    case 'user.access_change_requested': {
+      const u = await db.user.findUniqueOrThrow({ where: { id: e.userId } })
+      await audit({ actor, action: e.type, area: 'IT', entityType: 'User', entityId: u.id, summary: `Asked to give ${u.name} more access: ${e.summary}` })
+      if (await db.workflowRun.findFirst({ where: { kind: 'ACCESS_CHANGE', subjectId: u.id, status: 'RUNNING' } })) throw new Error(`${u.name} already has a permission change waiting for approval.`)
+      return startWorkflow({ kind: 'ACCESS_CHANGE', subjectType: 'User', subjectId: u.id, employeeId: u.employeeId, actor, data: { userName: u.name, role: e.role, grants: e.grants, disabled: e.disabled, summary: e.summary } })
     }
     case 'bill.received': {
       const b = await db.bill.findUniqueOrThrow({ where: { id: e.billId }, include: { vendor: true } })

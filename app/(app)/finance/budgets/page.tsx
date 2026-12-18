@@ -1,4 +1,5 @@
 import { Tag } from '@/components/tag'
+import { ensureRates } from '@/lib/fx'
 import { ActionForm } from '@/components/action-form'
 import { requirePermission } from '@/lib/auth'
 import { db } from '@/lib/db'
@@ -12,6 +13,7 @@ export const dynamic = 'force-dynamic'
 
 export default async function Budgets() {
   const me = await requirePermission('finance.view')
+  await ensureRates()
   const year = new Date().getUTCFullYear()
   const [people, budgets, seats] = await Promise.all([
     db.employee.findMany({ where: { status: { not: 'OFFBOARDED' } }, select: { department: true, status: true, salaryAmount: true, salaryCurrency: true } }),

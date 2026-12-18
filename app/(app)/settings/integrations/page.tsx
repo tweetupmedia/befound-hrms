@@ -4,15 +4,16 @@ import { requirePermission } from '@/lib/auth'
 import { db } from '@/lib/db'
 import { fmtDate } from '@/lib/dates'
 import { INTEGRATIONS } from '@/lib/integrations'
-import { configured, env, missing } from '@/lib/integrations/core'
-import { testIntegration } from '../../ops-actions'
+import { configured, env } from '@/lib/integrations/core'
+import { refreshFx, testIntegration } from '../../ops-actions'
+import { FX_SOURCE, fxLive, ratesStatus } from '@/lib/fx'
 
 export const metadata = { title: 'Integrations' }
 export const dynamic = 'force-dynamic'
 
 export default async function Integrations() {
   await requirePermission('access.manage')
-  const links = await db.externalLink.findMany({ orderBy: { updatedAt: 'desc' }, take: 30 })
+  const [links, fx] = await Promise.all([db.externalLink.findMany({ where: { NOT: { system: 'alert' } }, orderBy: { updatedAt: 'desc' }, take: 30 }), ratesStatus()])
   return (
     <>
       <div className="head"><h1>Integrations</h1></div>
@@ -42,10 +43,22 @@ export default async function Integrations() {
                 </ActionForm>
                 <a href={i.docs} target="_blank" rel="noreferrer">Setup guide</a>
               </div>
-              {!ok ? <p className="muted" style={{ fontSize: 13, marginBottom: 0 }}>Missing: {missing(i).join(', ')}</p> : null}
+              {i.key === 'esign' ? <p className="muted" style={{ fontSize: 13, marginBottom: 0 }}>So signed contracts update by themselves, set the account callback in Dropbox Sign › API to <code>{'<your Befound address>'}/api/webhooks/dropbox-sign</code>. Befound also re-checks once a day.</p> : null}
             </section>
           )
         })}
+        <section className="card">
+          <div className="t"><h2>Exchange rates</h2><span className="r"><Tag v={fx.live && !fx.stale ? 'CONNECTED' : 'NOT_CONNECTED'} /></span></div>
+          <p style={{ marginTop: 0 }}>Converts salaries, expenses and budgets to USD with daily rates. Currencies without a live rate use Befound’s fixed planning rates.</p>
+          <p className="muted" style={{ fontSize: 13 }}>
+            {fx.asOf ? `Rates from ${fmtDate(fx.asOf)}${fx.stale ? ', which is more than three days old' : ''}.` : 'No live rates yet; using planning rates.'}
+            {fxLive() ? ' Refreshed every morning by the daily run. No key needed.' : ' Live rates are off (FX_LIVE=false).'}
+          </p>
+          <div className="permrow">
+            <ActionForm action={refreshFx} submit="Refresh now" pendingText="Refreshing…" small inline><span /></ActionForm>
+            <a href={FX_SOURCE.url} target="_blank" rel="noreferrer">Rates by Exchange Rate API</a>
+          </div>
+        </section>
       </div>
       <section className="card scroll" style={{ marginTop: 20 }}>
         <div className="t"><h2>Recent actions in connected systems</h2></div>

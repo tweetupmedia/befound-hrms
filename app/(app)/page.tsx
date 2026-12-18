@@ -3,12 +3,12 @@ import { Icon } from '@/components/icon'
 import { Tag } from '@/components/tag'
 import { Who } from '@/components/avatar'
 import { InfoArt, DeskArt } from '@/components/art'
-import { NewsCarousel } from '@/components/carousel'
 import { can, requireUser } from '@/lib/auth'
 import { db } from '@/lib/db'
 import { fmtDate, todayUtc } from '@/lib/dates'
 import { label, usd } from '@/lib/format'
 import { decideLeave, dismissAnnouncement, toggleTask } from './actions'
+import { inboxFor } from '@/lib/workflow/engine'
 
 export const dynamic = 'force-dynamic'
 
@@ -34,6 +34,7 @@ export default async function Home({ searchParams }: { searchParams: Promise<{ t
     me.employeeId ? db.leaveRequest.findMany({ where: { employeeId: me.employeeId, endDate: { gte: today } }, orderBy: { startDate: 'asc' } }) : [],
   ])
 
+  const waiting = (await inboxFor(me)).length
   const count = (s: string) => counts.find((c) => c.status === s)?._count ?? 0
   const openTasks = tasks.filter((t) => !t.done)
   const overdueTasks = openTasks.filter((t) => t.dueDate && t.dueDate < today).length
@@ -57,7 +58,10 @@ export default async function Home({ searchParams }: { searchParams: Promise<{ t
   return (
     <>
       <div className="head">
-        <h1>Hey, {me.name.split(' ')[0]}</h1>
+        <div>
+          <h1>Hey, {me.name.split(' ')[0]}</h1>
+          <p className="lede">{waiting ? <><Link href="/approvals">{waiting} {waiting === 1 ? 'thing is' : 'things are'} waiting on you</Link> across HR, finance and IT.</> : 'Nothing is waiting on you. Enjoy the quiet.'}</p>
+        </div>
         <div className="r">
           {isMgr ? <Link className="btn" href="/people/new"><Icon name="plus" />Add a person</Link> : null}
           <Link className="btn p" href="/time-off#request"><Icon name="cal" />Request time off</Link>
@@ -135,8 +139,8 @@ export default async function Home({ searchParams }: { searchParams: Promise<{ t
         <div className="col">
           {isMgr ? (
             <section className="card">
-              <div className="t"><h2>All tasks</h2><span className="r muted" style={{ fontSize: 13 }}>{openTasks.length} open</span></div>
-              {openTasks.length ? tasks.map((t) => (
+              <div className="t"><h2>Your tasks</h2><span className="r muted" style={{ fontSize: 13 }}>{openTasks.length} open</span></div>
+              {openTasks.length ? openTasks.slice(0, 5).map((t) => (
                 <div className={`row ${t.done ? 'done-t' : ''}`} key={t.id}>
                   <form action={toggleTask}>
                     <input type="hidden" name="id" value={t.id} />
@@ -169,10 +173,6 @@ export default async function Home({ searchParams }: { searchParams: Promise<{ t
             </div>
           </section>
 
-          <section className="card">
-            <div className="t"><h2>What’s new at Befound</h2></div>
-            <NewsCarousel />
-          </section>
         </div>
       </div>
     </>

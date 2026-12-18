@@ -282,3 +282,66 @@ details.cancel{margin-top:14px;border-top:1px solid var(--line);padding-top:10px
 .envs li{font-size:14px}.envs small{display:block;color:var(--mute);font-size:12.5px}
 .envs code,td code{font-size:12.5px;background:var(--soft);padding:1px 6px;border-radius:6px}
 .ok-t{color:var(--ok);font-weight:700}
+
+/* Breathing room: a calmer layout with more white space (Dec 2026 design pass). */
+:root{--line:light-dark(#ececec,#22382f);--gap:28px}
+body{line-height:1.6}
+header.top{height:64px;padding:0 24px;gap:20px}
+.shell{min-height:calc(100% - 64px)}
+aside.side{top:64px;height:calc(100vh - 64px);padding:24px 14px 32px}
+nav{display:grid;gap:2px}
+nav a,nav button.grp{min-height:40px;padding:8px 12px;border-radius:10px}
+nav button.grp{margin-top:10px}
+nav .sub{margin:4px 0 8px;gap:1px}
+main{padding:48px clamp(20px,4.5vw,64px) 96px;max-width:1360px}
+.head{margin-bottom:36px;gap:16px;align-items:flex-end}
+.head h1{letter-spacing:-.025em}
+.lede,.head+p.muted{color:var(--mute);font-size:16px;max-width:68ch;margin:10px 0 0}
+.head+p.muted{margin:-18px 0 36px!important}
+.card{padding:28px;border-radius:20px;box-shadow:0 1px 2px rgba(16,40,34,.03)}
+.card>.t{margin-bottom:22px}
+.card.pad{padding:28px}
+.grid,.col{gap:var(--gap)}
+.intgrid{gap:var(--gap)}
+.stats{gap:20px;margin-bottom:var(--gap)}
+.stats .kpi{padding:22px 24px;border-radius:16px}
+.stats .kpi b{font-size:30px;margin-bottom:2px}
+.fin{gap:14px;margin-bottom:20px}
+.kpi{padding:16px 18px;border-radius:14px}
+.row{padding:16px 0;gap:16px}
+.tiles{gap:14px}
+.tile{padding:20px;border-radius:14px}
+.banner{padding:24px 56px 24px 24px;margin-bottom:var(--gap);gap:22px;border-radius:20px}
+th{padding:12px 16px;font-size:12px;letter-spacing:.02em;text-transform:uppercase}
+td{padding:16px}
+.card.scroll{padding:8px 12px 12px}
+.card.scroll>.t{padding:20px 16px 0;margin-bottom:12px}
+.card.scroll>p.muted{padding:0 16px 12px}
+.filters{gap:12px;margin-bottom:24px}
+.st{padding:18px 0;gap:16px}
+.stepacts{margin-top:12px;gap:10px}
+.envs{gap:12px;margin-bottom:20px}
+.permgrid{gap:10px 24px;margin-top:6px}
+.af{gap:18px}
+.formcard form,dialog form{gap:18px}
+dialog form{padding:28px}
+.err,.okmsg{padding:12px 14px}
+.setting{display:flex;gap:32px;align-items:center;justify-content:space-between;flex-wrap:wrap;margin-bottom:var(--gap)}
+.setting>div{flex:1 1 420px}.setting h2{margin-bottom:6px}.setting p{margin:0;max-width:72ch}
+.export{display:flex;gap:32px;align-items:flex-end;justify-content:space-between;flex-wrap:wrap;margin-bottom:var(--gap)}
+.export>div{flex:1 1 380px}.export h2{margin-bottom:6px}.export p{margin:0 0 6px;max-width:68ch}
+.exportform{display:flex;gap:12px;align-items:flex-end;flex-wrap:wrap}
+.exportform label{display:grid;gap:6px;font-size:13px;font-weight:600}
+.exportform input,.exportform select{height:40px;border:1px solid var(--line);background:var(--panel);border-radius:10px;padding:0 12px}
+.small{font-size:13px}
+.auth .card{padding:40px}
+@media(max-width:860px){aside.side{top:64px}.nav .scrim{inset:64px 0 0}main{padding:32px 20px 72px}.head{margin-bottom:28px}}
+@media(max-width:600px){.card{padding:22px}.stats{gap:12px}}
+.pop{top:60px}
+.hr{height:calc(100vh - 64px - 96px)}
+@media(max-width:860px){.hr{height:auto}}
+.fin .kpi b{font-size:21px;white-space:nowrap}
+.grid.wide{grid-template-columns:minmax(0,1.8fr) minmax(0,1fr)}
+td[data-l="Date"],td[data-l="When"],td[data-l="Amount"],td[data-l="Due"]{white-space:nowrap}
+@media(max-width:1100px){.grid.wide{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:600px){td[data-l]{white-space:normal}}
