@@ -23,6 +23,8 @@ const P = {
   menu: 'M4 6h16M4 12h16M4 18h16',
   chat: 'M21 12a8 8 0 0 1-11.8 7L3 21l2-6.2A8 8 0 1 1 21 12M8 10h8M8 14h5',
   logout: 'M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9',
+  flow: 'M5 3h4v4H5zM15 10h4v4h-4zM5 17h4v4H5zM7 7v10M9 5h4a2 2 0 0 1 2 2v3M9 19h4a2 2 0 0 0 2-2v-3',
+  lock: 'M5 11h14v10H5zM8 11V7a4 4 0 0 1 8 0v4',
   rocket: 'M4.5 16.5c-1.5 1.3-2 5-2 5s3.7-.5 5-2c.7-.8.7-2.1-.1-2.9a2.2 2.2 0 0 0-2.9-.1zM12 15l-3-3a22 22 0 0 1 2-3.9A12.9 12.9 0 0 1 22 2c0 2.7-.8 7.5-6 11a22.4 22.4 0 0 1-4 2z',
 } as const
 export type IconName = keyof typeof P

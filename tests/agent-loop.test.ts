@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { addUserText, applyDecision, runLoop, toolDefs, type CallModel } from '@/lib/agent/loop'
 import { ToolError, type AgentTool } from '@/lib/agent/types'
 
-const me = { id: 'u1', name: 'Sam', email: 's@x', role: 'ADMIN' as const, employeeId: null }
+const me = { id: 'u1', name: 'Sam', email: 's@x', role: 'ADMIN' as const, employeeId: null, grants: [], disabled: false }
 const ctx = { me }
 
 const read: AgentTool = { name: 'look', label: 'Looked', description: 'read', min: 'EMPLOYEE', input: z.object({ q: z.string() }), run: async ({ q }) => ({ found: q }) }

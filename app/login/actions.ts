@@ -16,6 +16,7 @@ export async function login(_: { error?: string } | undefined, form: FormData) {
   // Always run bcrypt so response time doesn't reveal whether the email exists.
   const ok = await verifyPassword(parsed.data.password, user?.passwordHash ?? DUMMY_HASH)
   if (!user || !ok) return { error: 'That email and password don’t match.' }
+  if (user.disabled) return { error: 'This login has been turned off. Ask your admin if you think that’s a mistake.' }
   await createSession(user.id)
   redirect('/')
 }

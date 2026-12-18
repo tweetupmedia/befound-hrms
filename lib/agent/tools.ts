@@ -1,9 +1,15 @@
 import 'server-only'
-import { randomBytes } from 'node:crypto'
 import { z } from 'zod'
 import type { Prisma, Role } from '@prisma/client'
 import { db } from '@/lib/db'
-import { can, hashPassword, type SessionUser } from '@/lib/auth'
+import { can, type SessionUser } from '@/lib/auth'
+import { actorOf } from '@/lib/audit'
+import { emit, snapshot } from '@/lib/events'
+import { bookPayroll, recomputeOpenPayroll } from '@/lib/ops'
+import { has } from '@/lib/permissions'
+import { EXPENSE_CATEGORIES, expensePolicy, toUsd } from '@/lib/money'
+import { inboxFor } from '@/lib/workflow/engine'
+import { DEFINITIONS } from '@/lib/workflow/definitions'
 import { fmtDate, parseDateOnly, toDateOnly, workingDays } from '@/lib/dates'
 import { label, money, usd } from '@/lib/format'
 import { ToolError, type AgentTool } from './types'
@@ -30,7 +36,7 @@ function day(s: string): Date {
 }
 const iso = (d: Date | null | undefined) => (d ? toDateOnly(d) : null)
 const salaryOk = (me: SessionUser, i: { salaryAmount?: number | null; salaryCurrency?: string | null }) => {
-  if ((i.salaryAmount != null || i.salaryCurrency != null) && !can(me, 'ADMIN')) throw new ToolError('Only admins can see or change pay.')
+  if ((i.salaryAmount != null || i.salaryCurrency != null) && !has(me, 'pay.manage')) throw new ToolError('Only people with pay permission can see or change pay.')
 }
 const seesPrivate = (me: SessionUser, employeeId: string) => can(me, 'MANAGER') || me.employeeId === employeeId
 
@@ -229,28 +235,17 @@ const listTasks = tool({
 
 /* ---------------------------------------------------------------- changes */
 
-const ONBOARDING_STEPS: [string, string, number][] = [
-  ['Send contract', 'Prepare and send the employment or contractor agreement for signature.', -14],
-  ['Collect documents', 'ID, tax and bank details, and right-to-work documents for the country of work.', -10],
-  ['Set up payroll', 'Add them to the next payroll cycle with the agreed pay.', -7],
-  ['Order equipment', 'Laptop and accessories shipped to arrive before day one.', -7],
-  ['Create accounts', 'Email, Slack and tool access ready for the first morning.', -2],
-  ['First-week plan', 'Manager shares goals, a buddy and a first-week schedule.', 0],
-  ['30-day check-in', 'Manager and HR check how the first month went.', 30],
-]
-
 const onboardInput = z.object({
   name: z.string().min(2), email: z.string().email(), title: z.string().min(2), department: z.string().min(2), country: z.string().min(2),
   hireType: HIRE, startDate: date, managerId: z.string().optional(),
   salaryAmount: z.number().positive().optional().describe('Monthly pay. Admins only.'),
   salaryCurrency: z.string().regex(/^[A-Z]{3}$/).optional().describe('3-letter currency code. Admins only.'),
-  addChecklist: z.boolean().optional().describe('Add the standard onboarding checklist to the task list (default true)'),
 })
 
 const onboardPerson = tool({
   name: 'onboard_person',
   label: 'Onboard a new hire',
-  description: 'Add a new hire to the directory with status ONBOARDING and, by default, an onboarding checklist (contract, documents, payroll, equipment, accounts, first week, 30-day check-in) dated from their start date. Ask for anything required you don’t know; never guess an email.',
+  description: 'Add a new hire to the directory. This starts the onboarding workflow automatically: HR gets contract and first-week tasks, finance approves their pay for payroll, IT creates their standard app accounts and reserves a laptop. Ask for anything required you don’t know; never guess an email.',
   min: 'MANAGER', mutates: true,
   input: onboardInput,
   async prepare(i, { me }) {
@@ -259,7 +254,7 @@ const onboardPerson = tool({
     if (await db.employee.findUnique({ where: { email: i.email.toLowerCase() } })) throw new ToolError('Someone with that email is already in the directory.')
     const mgr = i.managerId ? (await person(i.managerId)).name : 'no manager'
     const pay = i.salaryAmount ? `, ${i.salaryCurrency ?? ''} ${i.salaryAmount.toLocaleString('en-US')}/month` : ''
-    return `Add ${i.name} (${i.email}) as ${i.title}, ${i.department}, ${i.country}, ${label(i.hireType)}, starting ${fmtDate(day(i.startDate))}, reporting to ${mgr}${pay}${i.addChecklist === false ? '' : ', with the onboarding checklist'}.`
+    return `Add ${i.name} (${i.email}) as ${i.title}, ${i.department}, ${i.country}, ${label(i.hireType)}, starting ${fmtDate(day(i.startDate))}, reporting to ${mgr}${pay}, and start onboarding (HR, payroll and IT steps).`
   },
   async run(i, { me }) {
     salaryOk(me, i)
@@ -268,17 +263,11 @@ const onboardPerson = tool({
       data: {
         name: i.name.trim(), email: i.email.trim().toLowerCase(), title: i.title, department: i.department, country: i.country,
         hireType: i.hireType, status: 'ONBOARDING', startDate: start, managerId: i.managerId ?? null,
-        ...(can(me, 'ADMIN') && i.salaryAmount ? { salaryAmount: i.salaryAmount, salaryCurrency: i.salaryCurrency ?? null } : {}),
+        ...(has(me, 'pay.manage') && i.salaryAmount ? { salaryAmount: i.salaryAmount, salaryCurrency: i.salaryCurrency ?? null } : {}),
       },
     })
-    let tasks = 0
-    if (i.addChecklist !== false) {
-      const r = await db.task.createMany({
-        data: ONBOARDING_STEPS.map(([t, detail, off]) => ({ title: `${t}: ${e.name}`, detail, href: `/people/${e.id}`, dueDate: addDays(start, off) })),
-      })
-      tasks = r.count
-    }
-    return { employeeId: e.id, profile: `/people/${e.id}`, checklistTasksAdded: tasks }
+    const run = await emit({ type: 'employee.hired', employeeId: e.id }, actorOf(me))
+    return { employeeId: e.id, profile: `/people/${e.id}`, onboardingWorkflow: run ? `/workflows/${run.id}` : null }
   },
 })
 
@@ -295,7 +284,7 @@ const updateInput = z.object({
 const updatePerson = tool({
   name: 'update_person',
   label: 'Update a profile',
-  description: 'Change someone’s directory details: name, email, title, department, country, hire type, status (e.g. ONBOARDING to ACTIVE once they start), start date, manager, or pay (admins only). Only send the fields that change.',
+  description: 'Change someone’s directory details: name, email, title, department, country, hire type, status (e.g. ONBOARDING to ACTIVE once they start), start date, manager, or pay. Pay changes are not applied directly: they go to a finance approver first. A department change also updates their app access through IT. Only send the fields that change.',
   min: 'MANAGER', mutates: true,
   input: updateInput,
   async prepare(i, { me }) {
@@ -316,7 +305,7 @@ const updatePerson = tool({
       const [from, to] = await Promise.all([p.managerId ? person(p.managerId) : null, i.managerId ? person(i.managerId) : null])
       show('manager', from?.name, to?.name)
     }
-    if (i.salaryAmount) show('pay', money(p.salaryAmount, p.salaryCurrency), `${i.salaryCurrency ?? p.salaryCurrency ?? ''} ${i.salaryAmount.toLocaleString('en-US')}`)
+    if (i.salaryAmount) show('pay (sent to finance for approval)', money(p.salaryAmount, p.salaryCurrency), `${i.salaryCurrency ?? p.salaryCurrency ?? ''} ${i.salaryAmount.toLocaleString('en-US')}`)
     if (!changes.length) throw new ToolError('Nothing to change.')
     return `Update ${p.name}: ${changes.join('; ')}.`
   },
@@ -326,60 +315,57 @@ const updatePerson = tool({
       const clash = await db.employee.findFirst({ where: { email: email.toLowerCase(), NOT: { id: pid } } })
       if (clash) throw new ToolError('Someone else already has that email.')
     }
-    await db.employee.update({
+    const before = await person(pid)
+    const after = await db.employee.update({
       where: { id: pid },
-      data: {
-        ...rest, ...(email ? { email: email.toLowerCase() } : {}), ...(startDate ? { startDate: day(startDate) } : {}),
-        ...(salaryAmount ? { salaryAmount, ...(salaryCurrency ? { salaryCurrency } : {}) } : {}),
-      },
+      data: { ...rest, ...(email ? { email: email.toLowerCase() } : {}), ...(startDate ? { startDate: day(startDate) } : {}) },
     })
-    return { updated: true, profile: `/people/${pid}` }
+    const actor = actorOf(me)
+    await emit({ type: 'employee.role_changed', employeeId: pid, from: snapshot(before), to: snapshot(after) }, actor)
+    let payChange: string | null = null
+    if (salaryAmount) {
+      const currency = salaryCurrency ?? before.salaryCurrency
+      if (!currency) throw new ToolError('Say which currency the pay is in.')
+      try {
+        const run = await emit({ type: 'employee.pay_change_requested', employeeId: pid, amount: salaryAmount, currency }, actor)
+        payChange = run ? `waiting for finance approval: /workflows/${run.id}` : null
+      } catch (e) { throw new ToolError(e instanceof Error ? e.message : 'Couldn’t request the pay change.') }
+    }
+    return { updated: true, profile: `/people/${pid}`, payChange }
   },
 })
 
 const offboardInput = z.object({
   id: id('employee'), lastDay: date, reason: z.string().max(300).optional(),
-  revokeAccess: z.boolean().describe('Sign them out everywhere and disable their Befound login'),
   newManagerId: z.string().optional().describe('Who their direct reports should move to, if they have any'),
 })
 
 const offboardPerson = tool({
   name: 'offboard_person',
   label: 'Offboard someone',
-  description: 'Offboard a person: mark them OFFBOARDED, optionally disable their login, move their direct reports to a new manager, and add offboarding tasks (final pay, equipment return, exit interview, access removal, documents). Confirm the last day and reason with the user first if they didn’t say.',
+  description: 'Start offboarding someone. This runs the offboarding workflow: their direct reports move to the new manager, finance approves final pay, HR holds the exit conversation, and on the last day IT revokes their app accounts and Befound login, asks for equipment back, and they are marked offboarded and removed from payroll. Confirm the last day and reason with the user first if they didn’t say.',
   min: 'ADMIN', mutates: true,
   input: offboardInput,
-  async prepare(i) {
-    const p = await db.employee.findUnique({ where: { id: i.id }, include: { reports: { select: { name: true } }, user: true } })
+  async prepare(i, { me }) {
+    if (!has(me, 'people.offboard')) throw new ToolError('Only people with offboarding permission can do this.')
+    const p = await db.employee.findUnique({ where: { id: i.id }, include: { reports: { select: { name: true } } } })
     if (!p) throw new ToolError(`No one has id ${i.id}.`)
     if (p.status === 'OFFBOARDED') throw new ToolError(`${p.name} is already offboarded.`)
     if (p.reports.length && !i.newManagerId) throw new ToolError(`${p.name} manages ${p.reports.map((r) => r.name).join(', ')}. Ask who they should report to and pass newManagerId.`)
     const mgr = i.newManagerId ? await person(i.newManagerId) : null
     return [
-      `Offboard ${p.name} (${p.title}), last day ${fmtDate(day(i.lastDay))}${i.reason ? `, reason: ${i.reason}` : ''}.`,
-      i.revokeAccess && p.user ? 'Disable their login and sign them out.' : p.user ? 'Keep their login active for now.' : '',
+      `Start offboarding ${p.name} (${p.title}), last day ${fmtDate(day(i.lastDay))}${i.reason ? `, reason: ${i.reason}` : ''}.`,
       mgr ? `Move ${p.reports.length} direct report${p.reports.length === 1 ? '' : 's'} to ${mgr.name}.` : '',
-      'Add offboarding tasks.',
+      'Finance approves final pay; IT removes access and collects equipment on the last day.',
     ].filter(Boolean).join(' ')
   },
-  async run(i) {
-    const last = day(i.lastDay)
-    const p = await db.employee.update({ where: { id: i.id }, data: { status: 'OFFBOARDED' }, include: { user: true } })
-    let moved = 0
-    if (i.newManagerId) moved = (await db.employee.updateMany({ where: { managerId: p.id }, data: { managerId: i.newManagerId } })).count
-    if (i.revokeAccess && p.user) {
-      await db.session.deleteMany({ where: { userId: p.user.id } })
-      await db.user.update({ where: { id: p.user.id }, data: { passwordHash: await hashPassword(randomBytes(32).toString('hex')) } })
-    }
-    const steps: [string, string, number][] = [
-      ['Final pay', `Include final pay, unused leave and any notice pay for ${p.country} in the payroll cycle.`, -3],
-      ['Exit interview', i.reason ? `Reason given: ${i.reason}` : 'Book a short exit conversation.', -2],
-      ['Equipment return', 'Arrange return of laptop and any company equipment.', 0],
-      ['Remove access', 'Remove email, Slack and tool accounts.', 0],
-      ['Final documents', `Send the termination letter and any certificate of employment required in ${p.country}.`, 3],
-    ]
-    await db.task.createMany({ data: steps.map(([t, detail, off]) => ({ title: `${t}: ${p.name}`, detail, href: `/people/${p.id}`, dueDate: addDays(last, off) })) })
-    return { offboarded: p.name, reportsMoved: moved, loginDisabled: Boolean(i.revokeAccess && p.user), tasksAdded: steps.length }
+  async run(i, { me }) {
+    if (!has(me, 'people.offboard')) throw new ToolError('Only people with offboarding permission can do this.')
+    day(i.lastDay)
+    try {
+      const run = await emit({ type: 'employee.leaving', employeeId: i.id, lastDay: i.lastDay, reason: i.reason, newManagerId: i.newManagerId ?? null }, actorOf(me))
+      return { offboardingWorkflow: run ? `/workflows/${run.id}` : null }
+    } catch (e) { throw new ToolError(e instanceof Error ? e.message : 'Couldn’t start offboarding.') }
   },
 })
 
@@ -486,7 +472,9 @@ const approvePayroll = tool({
     return `Approve payroll for ${c.period}: ${c.headcount} people, ${usd(c.totalUsd)}, paid ${fmtDate(c.payDate)}.`
   },
   async run({ id: cid }, { me }) {
+    if (!has(me, 'finance.pay')) throw new ToolError('Only people with payroll permission can approve payroll.')
     await cycle(cid, 'OPEN')
+    await recomputeOpenPayroll()
     await db.payrollCycle.update({ where: { id: cid }, data: { status: 'APPROVED', approvedBy: me.name, approvedAt: new Date() } })
     return { status: 'APPROVED' }
   },
@@ -500,10 +488,12 @@ const markPayrollPaid = tool({
     const c = await cycle(cid, 'APPROVED')
     return `Mark ${c.period} payroll (${usd(c.totalUsd)}) as paid.`
   },
-  async run({ id: cid }) {
+  async run({ id: cid }, { me }) {
+    if (!has(me, 'finance.pay')) throw new ToolError('Only people with payroll permission can mark payroll paid.')
     await cycle(cid, 'APPROVED')
     await db.payrollCycle.update({ where: { id: cid }, data: { status: 'PAID' } })
-    return { status: 'PAID' }
+    await bookPayroll(cid, actorOf(me))
+    return { status: 'PAID', bookedToLedger: true }
   },
 })
 
@@ -574,10 +564,102 @@ const postAnnouncement = tool({
   },
 })
 
+/* ------------------------------------------------- workflows, finance, IT */
+
+const listApprovals = tool({
+  name: 'list_approvals',
+  label: 'Checked your approvals',
+  description: 'List the approvals and tasks across HR, finance and IT that are waiting on the user (pay for a new hire, final pay, expenses, bills, access requests, equipment). Point the user to /approvals to act on them; you cannot approve on their behalf.',
+  min: 'EMPLOYEE',
+  input: z.object({}),
+  async run(_, { me }) {
+    const items = await inboxFor(me, 50)
+    return items.map((s) => ({ step: s.title, area: s.area, kind: s.mode, workflow: s.run.title, due: iso(s.dueDate), note: s.note, link: `/workflows/${s.runId}` }))
+  },
+})
+
+const listWorkflows = tool({
+  name: 'list_workflows',
+  label: 'Looked up workflows',
+  description: 'List workflows (onboarding, offboarding, role and pay changes, expenses, access requests, vendor bank changes, bill payments) with their progress and what each is waiting on. Filter by person or status.',
+  min: 'MANAGER',
+  input: z.object({ employeeId: z.string().optional(), status: z.enum(['RUNNING', 'COMPLETED', 'DECLINED', 'CANCELLED']).optional() }),
+  async run({ employeeId, status }) {
+    const runs = await db.workflowRun.findMany({
+      where: { ...(employeeId ? { employeeId } : {}), ...(status ? { status } : {}) },
+      include: { steps: { orderBy: { position: 'asc' } } }, orderBy: { createdAt: 'desc' }, take: 30,
+    })
+    return runs.map((r) => ({
+      title: r.title, type: DEFINITIONS[r.kind]?.label, status: r.status, started: iso(r.createdAt), link: `/workflows/${r.id}`,
+      waitingOn: r.steps.filter((s) => s.status === 'WAITING' || s.status === 'FAILED').map((s) => `${s.title} (${s.area}${s.note ? `: ${s.note}` : ''})`),
+      done: r.steps.filter((s) => s.status === 'DONE' || s.status === 'SKIPPED').length, steps: r.steps.length,
+    }))
+  },
+})
+
+const expenseInput = z.object({
+  category: z.enum(EXPENSE_CATEGORIES as [string, ...string[]]), description: z.string().min(3).max(300),
+  amount: z.number().positive(), currency: z.string().regex(/^[A-Z]{3}$/), spentOn: date,
+})
+const submitExpense = tool({
+  name: 'submit_expense',
+  label: 'Claim an expense',
+  description: 'Submit an expense claim for the user. Their manager approves it (and finance too if it is over the policy limit), then it is paid with the next payroll.',
+  min: 'EMPLOYEE', mutates: true, input: expenseInput,
+  async prepare(i, { me }) {
+    if (!me.employeeId) throw new ToolError('The user has no employee profile, so there is no one to reimburse.')
+    const usdv = toUsd(i.amount, i.currency)
+    if (usdv == null) throw new ToolError(`No rate for ${i.currency}. Ask for the amount in USD or a major currency.`)
+    if (day(i.spentOn) > new Date()) throw new ToolError('The date is in the future.')
+    const pol = expensePolicy(i.category, usdv)
+    return `Claim ${i.currency} ${i.amount.toLocaleString('en-US')} for ${i.category.toLowerCase()} on ${fmtDate(day(i.spentOn))}: ${i.description}.${pol.over ? ` Over the ${usd(pol.limit)} limit, so finance approves too.` : ''}`
+  },
+  async run(i, { me }) {
+    if (!me.employeeId) throw new ToolError('No employee profile.')
+    const usdv = toUsd(i.amount, i.currency)!
+    const c = await db.expenseClaim.create({ data: { employeeId: me.employeeId, category: i.category, description: i.description, amount: i.amount, currency: i.currency, amountUsd: usdv, spentOn: day(i.spentOn), overPolicy: expensePolicy(i.category, usdv).over } })
+    const run = await emit({ type: 'expense.submitted', claimId: c.id }, actorOf(me))
+    return { claimId: c.id, workflow: run ? `/workflows/${run.id}` : null }
+  },
+})
+
+const accessInput = z.object({ app: z.string().min(2).describe('App name, e.g. Figma'), employeeId: z.string().optional().describe('Leave empty for the user themselves'), reason: z.string().max(300).optional() })
+async function findApp(name: string) {
+  const app = await db.softwareApp.findFirst({ where: { name: { equals: name, mode: 'insensitive' } } })
+  if (!app) {
+    const all = await db.softwareApp.findMany({ select: { name: true } })
+    throw new ToolError(`No app called ${name}. The catalogue has: ${all.map((a) => a.name).join(', ')}.`)
+  }
+  return app
+}
+const requestAppAccess = tool({
+  name: 'request_app_access',
+  label: 'Request app access',
+  description: 'Request an app account. Standard apps for the person’s department are created straight away; others need IT approval.',
+  min: 'EMPLOYEE', mutates: true, input: accessInput,
+  async prepare(i, { me }) {
+    const employeeId = i.employeeId || me.employeeId
+    if (!employeeId) throw new ToolError('Say who the access is for.')
+    if (employeeId !== me.employeeId && !has(me, 'it.manage')) throw new ToolError('Only IT can request access for someone else.')
+    const [app, p] = await Promise.all([findApp(i.app), person(employeeId)])
+    const cur = await db.appAccess.findUnique({ where: { appId_employeeId: { appId: app.id, employeeId } } })
+    if (cur?.status === 'ACTIVE') throw new ToolError(`${p.name} already has ${app.name}.`)
+    if (cur?.status === 'REQUESTED') throw new ToolError('That request is already waiting.')
+    return `Request ${app.name} for ${p.id === me.employeeId ? 'you' : p.name}${i.reason ? ` (${i.reason})` : ''}.`
+  },
+  async run(i, { me }) {
+    const employeeId = (i.employeeId || me.employeeId)!
+    const app = await findApp(i.app)
+    const run = await emit({ type: 'access.requested', employeeId, appId: app.id, reason: i.reason }, actorOf(me))
+    return { workflow: run ? `/workflows/${run.id}` : null }
+  },
+})
+
 export const TOOLS: AgentTool[] = [
   searchPeople, getPerson, listTimeOff, listDocuments, readDocument, workforceSummary, listPayroll, listInvoices, listTasks,
   onboardPerson, updatePerson, offboardPerson, requestTimeOff, decideTimeOff,
   createPayrollCycle, approvePayroll, markPayrollPaid, createDocument, createTask, completeTask, postAnnouncement,
+  listApprovals, listWorkflows, submitExpense, requestAppAccess,
 ]
 
 export const toolsFor = (role: Role) => TOOLS.filter((t) => can({ role } as SessionUser, t.min))

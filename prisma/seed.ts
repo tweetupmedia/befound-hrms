@@ -3,10 +3,16 @@
  * Logins (password from SEED_PASSWORD, default "befound-demo"):
  *   admin@befound.example     – Admin
  *   amara@befound.example     – Manager (Head of People)
+ *   priya@befound.example     – Manager with finance approver permissions
  *   diego@befound.example     – Employee
+ * It also starts real workflows (onboarding, an expense, a bill, a vendor bank
+ * change, an access request) through the same event code the app uses.
  */
 import { PrismaClient, type HireType, type EmployeeStatus } from '@prisma/client'
 import bcrypt from 'bcryptjs'
+import { emit } from '../lib/events'
+import { recomputeOpenPayroll } from '../lib/ops'
+import { toUsd, expensePolicy } from '../lib/money'
 
 const db = new PrismaClient()
 const DAY = 86_400_000
@@ -32,6 +38,9 @@ const PEOPLE: P[] = [
 
 async function main() {
   await db.$transaction([
+    db.auditEvent.deleteMany(), db.workflowRun.deleteMany(), db.ledgerEntry.deleteMany(), db.appAccess.deleteMany(),
+    db.softwareApp.deleteMany(), db.asset.deleteMany(), db.bill.deleteMany(), db.vendor.deleteMany(), db.expenseClaim.deleteMany(),
+    db.budget.deleteMany(),
     db.session.deleteMany(), db.user.deleteMany(), db.document.deleteMany(), db.leaveRequest.deleteMany(),
     db.employee.deleteMany(), db.payrollCycle.deleteMany(), db.invoice.deleteMany(), db.task.deleteMany(),
     db.announcement.deleteMany(),
@@ -54,9 +63,14 @@ async function main() {
     data: [
       { email: 'admin@befound.example', name: 'Sam Rivera', role: 'ADMIN', passwordHash: pw },
       { email: 'amara@befound.example', name: 'Amara Okafor', role: 'MANAGER', passwordHash: pw, employeeId: ids.amara },
+      { email: 'priya@befound.example', name: 'Priya Nair', role: 'MANAGER', passwordHash: pw, employeeId: ids.priya, grants: ['finance.view', 'finance.approve'] },
       { email: 'diego@befound.example', name: 'Diego Alvarez', role: 'EMPLOYEE', passwordHash: pw, employeeId: ids.diego },
     ],
   })
+  const admin = await db.user.findUniqueOrThrow({ where: { email: 'admin@befound.example' } })
+  const amaraUser = await db.user.findUniqueOrThrow({ where: { email: 'amara@befound.example' } })
+  const diegoUser = await db.user.findUniqueOrThrow({ where: { email: 'diego@befound.example' } })
+  const asActor = (u: { id: string; name: string }) => ({ id: u.id, name: u.name })
 
   await db.leaveRequest.createMany({
     data: [
@@ -122,7 +136,87 @@ async function main() {
     ],
   })
 
-  console.log('Seeded. Logins: admin@befound.example, amara@befound.example, diego@befound.example')
+  /* ---------------- IT: apps and devices ---------------- */
+  const apps: [string, string, number, string[], boolean][] = [
+    ['Google Workspace', 'Email and docs', 12, ['*'], false],
+    ['Slack', 'Chat', 8.75, ['*'], false],
+    ['1Password', 'Passwords', 8, ['*'], false],
+    ['GitHub', 'Code', 21, ['Engineering'], false],
+    ['Figma', 'Design', 15, ['Engineering'], false],
+    ['HubSpot', 'CRM', 90, ['Sales'], false],
+    ['Xero', 'Accounting', 0, ['Finance'], false],
+    ['AWS console (admin)', 'Infrastructure', 0, [], true],
+    ['Bank portal', 'Payments', 0, [], true],
+  ]
+  for (const [name, category, seatCostUsd, defaultFor, sensitive] of apps) await db.softwareApp.create({ data: { name, category, seatCostUsd, defaultFor, sensitive } })
+  const appRows = await db.softwareApp.findMany()
+  for (const [key, , , dept, , , status] of PEOPLE) {
+    if (status !== 'ACTIVE') continue
+    for (const a of appRows.filter((x) => !x.sensitive && (x.defaultFor.includes('*') || x.defaultFor.includes(dept)))) {
+      await db.appAccess.create({ data: { appId: a.id, employeeId: ids[key], status: 'ACTIVE', grantedBy: 'Initial import', grantedAt: rel(-90), reason: 'Default for department' } })
+    }
+  }
+  const bank = appRows.find((a) => a.name === 'Bank portal')!
+  await db.appAccess.create({ data: { appId: bank.id, employeeId: ids.priya, status: 'ACTIVE', grantedBy: 'Sam Rivera', grantedAt: rel(-200) } })
+
+  const laptops: [string, string, string | null][] = [
+    ['BF-LT-001', 'MacBook Pro 14 M4', 'lukas'], ['BF-LT-002', 'MacBook Pro 14 M4', 'diego'], ['BF-LT-003', 'MacBook Air 13 M4', 'priya'],
+    ['BF-LT-004', 'MacBook Air 13 M4', 'oliver'], ['BF-LT-005', 'ThinkPad X1 Carbon', 'amara'], ['BF-LT-006', 'MacBook Pro 14 M4', 'jack'],
+    ['BF-LT-007', 'MacBook Air 13 M4', null], ['BF-LT-008', 'ThinkPad X1 Carbon', null],
+  ]
+  for (const [tag, model, who] of laptops) {
+    await db.asset.create({ data: { tag, kind: 'LAPTOP', model, costUsd: model.startsWith('MacBook Pro') ? 1999 : 1299, status: who ? 'ASSIGNED' : 'IN_STOCK', employeeId: who ? ids[who] : null } })
+  }
+  await db.asset.create({ data: { tag: 'BF-MN-001', kind: 'MONITOR', model: 'Dell U2724D', costUsd: 449, status: 'ASSIGNED', employeeId: ids.lukas } })
+
+  /* ---------------- finance ---------------- */
+  const year = today.getUTCFullYear()
+  await db.budget.createMany({
+    data: [['Engineering', 620000], ['Finance', 220000], ['People', 90000], ['Sales', 160000]].map(([department, amountUsd]) => ({ department: department as string, year, amountUsd: amountUsd as number })),
+  })
+  const vendors = [
+    { name: 'Northwind Workspace', email: 'billing@northwind.example', account: 'Rent and utilities', bankLast4: '4417', bankVerified: true },
+    { name: 'Lumen Legal LLP', email: 'accounts@lumenlegal.example', account: 'Professional services', bankLast4: '0921', bankVerified: true },
+    { name: 'Brightpath Recruiting', email: 'ar@brightpath.example', account: 'Recruiting', bankLast4: '7730', bankVerified: true },
+  ]
+  for (const v of vendors) await db.vendor.create({ data: v })
+  const vid = Object.fromEntries((await db.vendor.findMany()).map((v) => [v.name, v.id]))
+
+  // Earlier paid payroll and invoices, so the ledger has history.
+  const paidCycles = await db.payrollCycle.findMany({ where: { status: 'PAID' } })
+  for (const c of paidCycles) await db.ledgerEntry.create({ data: { date: c.payDate, debit: 'Salaries and wages', credit: 'Cash', amountUsd: c.totalUsd, memo: `Payroll ${c.period}`, sourceType: 'PayrollCycle', sourceId: c.id } })
+  for (const i of await db.invoice.findMany({ where: { status: 'PAID' } })) await db.ledgerEntry.create({ data: { date: i.paidAt ?? i.dueDate, debit: 'EOR and contractor services', credit: 'Cash', amountUsd: i.amountUsd, memo: `Invoice ${i.number}`, sourceType: 'Invoice', sourceId: i.id } })
+  const paidBill = await db.bill.create({ data: { vendorId: vid['Northwind Workspace'], number: `NW-${prev}`, description: 'Coworking desks, last month', amountUsd: 2400, dueDate: rel(-20), status: 'PAID', paidAt: rel(-21) } })
+  await db.ledgerEntry.create({ data: { date: rel(-21), debit: 'Rent and utilities', credit: 'Cash', amountUsd: 2400, memo: `Northwind Workspace ${paidBill.number}`, sourceType: 'Bill', sourceId: paidBill.id } })
+
+  /* ---------------- live workflows, through the real event code ---------------- */
+  await emit({ type: 'employee.hired', employeeId: ids.hana }, asActor(amaraUser))
+  await emit({ type: 'employee.hired', employeeId: ids.sofia }, asActor(amaraUser))
+
+  const claims: [string, string, number, string, Date][] = [
+    ['Travel', 'Flight to Berlin for the engineering offsite', 640, 'USD', rel(-6)],
+    ['Meals', 'Team dinner with a client', 180, 'USD', rel(-3)],
+  ]
+  for (const [category, description, amount, currency, spentOn] of claims) {
+    const usdv = toUsd(amount, currency)!
+    const c = await db.expenseClaim.create({ data: { employeeId: ids.diego, category, description, amount, currency, amountUsd: usdv, spentOn, overPolicy: expensePolicy(category, usdv).over } })
+    await emit({ type: 'expense.submitted', claimId: c.id }, asActor(diegoUser))
+  }
+
+  const bill = await db.bill.create({ data: { vendorId: vid['Lumen Legal LLP'], number: 'LL-2291', description: 'Employment contract review, Japan and Italy', amountUsd: 3150, dueDate: rel(10) } })
+  await emit({ type: 'bill.received', billId: bill.id }, asActor(admin))
+  const bill2 = await db.bill.create({ data: { vendorId: vid['Brightpath Recruiting'], number: 'BR-118', description: 'Placement fee, Product Designer', amountUsd: 9800, dueDate: rel(14) } })
+  await emit({ type: 'bill.received', billId: bill2.id }, asActor(admin))
+  await emit({ type: 'vendor.bank_change_requested', vendorId: vid['Brightpath Recruiting'], last4: '5582' }, asActor(admin))
+
+  const aws = appRows.find((a) => a.name === 'AWS console (admin)')!
+  await emit({ type: 'access.requested', employeeId: ids.diego, appId: aws.id, reason: 'On-call for the payments service' }, asActor(diegoUser))
+
+  await recomputeOpenPayroll()
+
+  console.log('Seeded. Logins: admin@, amara@, priya@ and diego@befound.example')
 }
 
-main().finally(() => db.$disconnect())
+main()
+  .then(async () => { await db.$disconnect(); process.exit(0) }) // the shared app client (lib/db) keeps the process alive otherwise
+  .catch(async (e) => { console.error(e); await db.$disconnect(); process.exit(1) })

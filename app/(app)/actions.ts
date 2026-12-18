@@ -4,8 +4,13 @@ import { revalidatePath } from 'next/cache'
 import { redirect } from 'next/navigation'
 import { z } from 'zod'
 import { db } from '@/lib/db'
-import { can, destroySession, requireRole, requireUser, hashPassword } from '@/lib/auth'
+import { can, destroySession, requirePermission, requireRole, requireUser, hashPassword } from '@/lib/auth'
 import { parseDateOnly, workingDays } from '@/lib/dates'
+import { label } from '@/lib/format'
+import { has } from '@/lib/permissions'
+import { actorOf, audit } from '@/lib/audit'
+import { emit, snapshot } from '@/lib/events'
+import { bookPayroll, post, recomputeOpenPayroll } from '@/lib/ops'
 
 export type FormState = { error?: string; ok?: string } | undefined
 
@@ -38,30 +43,50 @@ const PersonInput = z.object({
 })
 
 export async function savePerson(id: string | null, _: FormState, form: FormData): Promise<FormState> {
-  const me = await requireRole('MANAGER')
+  const me = await requirePermission('people.manage')
+  const actor = actorOf(me)
   const p = PersonInput.safeParse(fd(form))
   if (!p.success) return { error: p.error.issues[0].message }
   const { createLogin, password, startDate, salaryAmount, salaryCurrency, ...rest } = p.data
   if (id && rest.managerId === id) return { error: 'Someone can’t be their own manager.' }
-  // Only admins see or change pay.
-  const data = { ...rest, startDate: parseDateOnly(startDate), ...(can(me, 'ADMIN') ? { salaryAmount, salaryCurrency } : {}) }
+  const seesPay = has(me, 'pay.manage')
+  const data = { ...rest, startDate: parseDateOnly(startDate) }
 
   const clash = await db.employee.findFirst({ where: { email: data.email, ...(id ? { NOT: { id } } : {}) } })
   if (clash) return { error: 'Someone with that email is already in the directory.' }
 
   let savedId = id
+  let query = ''
   if (id) {
+    const before = await db.employee.findUnique({ where: { id } })
+    if (!before) return { error: 'That person no longer exists.' }
+    if (data.status === 'OFFBOARDED' && before.status !== 'OFFBOARDED') return { error: 'Use “Start offboarding” on their profile, so IT and payroll are told.' }
     await db.employee.update({ where: { id }, data })
+    await audit({ actor, action: 'employee.updated', area: 'HR', entityType: 'Employee', entityId: id, summary: `Updated ${data.name}’s record` })
+    await emit({ type: 'employee.role_changed', employeeId: id, from: snapshot(before), to: snapshot({ ...before, ...data }) }, actor)
+    // Pay changes never apply directly: finance approves them first.
+    const payChanged = seesPay && salaryAmount && salaryCurrency &&
+      (before.salaryAmount == null || Number(before.salaryAmount) !== Number(salaryAmount) || before.salaryCurrency !== salaryCurrency)
+    if (payChanged) {
+      try {
+        await emit({ type: 'employee.pay_change_requested', employeeId: id, amount: Number(salaryAmount), currency: salaryCurrency }, actor)
+        query = '?pay=pending'
+      } catch (e) {
+        return { error: e instanceof Error ? e.message : 'Couldn’t request the pay change.' }
+      }
+    }
   } else {
-    const e = await db.employee.create({ data })
+    const e = await db.employee.create({ data: { ...data, ...(seesPay ? { salaryAmount, salaryCurrency } : {}) } })
     savedId = e.id
-    if (createLogin && can(me, 'ADMIN')) {
+    await emit({ type: 'employee.hired', employeeId: e.id }, actor)
+    if (createLogin && has(me, 'access.manage')) {
       if (!password || password.length < 10) return { error: 'Person added, but the login needs a password of at least 10 characters. Edit them to try again.' }
       await db.user.create({ data: { email: e.email, name: e.name, role: 'EMPLOYEE', passwordHash: await hashPassword(password), employeeId: e.id } })
+      await audit({ actor, action: 'user.created', entityType: 'User', entityId: e.id, summary: `Created a login for ${e.name}` })
     }
   }
   revalidatePath('/', 'layout')
-  redirect(`/people/${savedId}`)
+  redirect(`/people/${savedId}${query}`)
 }
 
 /* ---------------- time off ---------------- */
@@ -88,7 +113,8 @@ export async function requestLeave(_: FormState, form: FormData): Promise<FormSt
     where: { employeeId: p.data.employeeId, status: { not: 'REJECTED' }, startDate: { lte: end }, endDate: { gte: start } },
   })
   if (overlap) return { error: 'That overlaps time off that’s already booked or pending.' }
-  await db.leaveRequest.create({ data: { ...p.data, startDate: start, endDate: end, days, note: p.data.note || null } })
+  const r = await db.leaveRequest.create({ data: { ...p.data, startDate: start, endDate: end, days, note: p.data.note || null } })
+  await audit({ actor: actorOf(me), action: 'leave.requested', area: 'HR', entityType: 'LeaveRequest', entityId: r.id, summary: `${label(p.data.kind)} request, ${days} working day${days === 1 ? '' : 's'}` })
   revalidatePath('/', 'layout')
   return { ok: `Request sent for ${days} working day${days === 1 ? '' : 's'}.` }
 }
@@ -101,27 +127,38 @@ export async function decideLeave(form: FormData) {
   if (!req || req.status !== 'PENDING') return
   if (!can(me, 'ADMIN') && req.employee.managerId !== me.employeeId) return
   await db.leaveRequest.update({ where: { id }, data: { status, decidedBy: me.name, decidedAt: new Date() } })
+  await audit({ actor: actorOf(me), action: `leave.${status.toLowerCase()}`, area: 'HR', entityType: 'LeaveRequest', entityId: id, summary: `${status === 'APPROVED' ? 'Approved' : 'Declined'} ${req.employee.name}’s ${label(req.kind).toLowerCase()}` })
   revalidatePath('/', 'layout')
 }
 
 /* ---------------- payroll & finance ---------------- */
 
 export async function approvePayroll(form: FormData) {
-  const me = await requireRole('ADMIN')
+  const me = await requirePermission('finance.pay')
   const id = String(form.get('id'))
-  await db.payrollCycle.updateMany({ where: { id, status: 'OPEN' }, data: { status: 'APPROVED', approvedBy: me.name, approvedAt: new Date() } })
+  await recomputeOpenPayroll()
+  const r = await db.payrollCycle.updateMany({ where: { id, status: 'OPEN' }, data: { status: 'APPROVED', approvedBy: me.name, approvedAt: new Date() } })
+  if (r.count) await audit({ actor: actorOf(me), action: 'payroll.approved', area: 'FINANCE', entityType: 'PayrollCycle', entityId: id, summary: 'Approved payroll cycle' })
   revalidatePath('/', 'layout')
 }
 
 export async function markPayrollPaid(form: FormData) {
-  await requireRole('ADMIN')
-  await db.payrollCycle.updateMany({ where: { id: String(form.get('id')), status: 'APPROVED' }, data: { status: 'PAID' } })
+  const me = await requirePermission('finance.pay')
+  const id = String(form.get('id'))
+  const r = await db.payrollCycle.updateMany({ where: { id, status: 'APPROVED' }, data: { status: 'PAID' } })
+  if (r.count) await bookPayroll(id, actorOf(me))
   revalidatePath('/', 'layout')
 }
 
 export async function markInvoicePaid(form: FormData) {
-  await requireRole('ADMIN')
-  await db.invoice.updateMany({ where: { id: String(form.get('id')), status: 'DUE' }, data: { status: 'PAID', paidAt: new Date() } })
+  const me = await requirePermission('finance.pay')
+  const id = String(form.get('id'))
+  const r = await db.invoice.updateMany({ where: { id, status: 'DUE' }, data: { status: 'PAID', paidAt: new Date() } })
+  if (r.count) {
+    const inv = await db.invoice.findUniqueOrThrow({ where: { id } })
+    await post({ debit: 'EOR and contractor services', credit: 'Cash', amountUsd: Number(inv.amountUsd), memo: `Invoice ${inv.number}`, sourceType: 'Invoice', sourceId: id })
+    await audit({ actor: actorOf(me), action: 'invoice.paid', area: 'FINANCE', entityType: 'Invoice', entityId: id, summary: `Paid invoice ${inv.number}` })
+  }
   revalidatePath('/', 'layout')
 }
 
@@ -153,12 +190,13 @@ export async function uploadDocument(_: FormState, form: FormData): Promise<Form
   if (file.size > MAX_BYTES) return { error: 'Files can be up to 5 MB.' }
   const kind = KINDS.find((k) => k === form.get('kind')) ?? 'OTHER'
   const employeeId = String(form.get('employeeId') || '') || null
-  await db.document.create({
+  const doc = await db.document.create({
     data: {
       name: file.name.slice(0, 200), kind, mimeType: file.type || 'application/octet-stream', size: file.size,
       data: Buffer.from(await file.arrayBuffer()), employeeId, uploadedBy: me.name,
     },
   })
+  await audit({ actor: actorOf(me), action: 'document.uploaded', area: 'HR', entityType: 'Document', entityId: doc.id, summary: `Uploaded ${doc.name}` })
   revalidatePath('/documents')
   return { ok: `${file.name} uploaded.` }
 }

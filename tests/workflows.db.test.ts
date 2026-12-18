@@ -1,0 +1,155 @@
+/**
+ * End-to-end checks of the workflow engine against a real database (CI runs
+ * Postgres). Skipped when DATABASE_URL isn't set. Creates its own records and
+ * removes them afterwards.
+ */
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { db } from '../lib/db'
+import { emit } from '../lib/events'
+import { actOnStep, sweepDue, type User } from '../lib/workflow/engine'
+import { toDateOnly, todayUtc } from '../lib/dates'
+
+const run = describe.skipIf(!process.env.DATABASE_URL)
+const tag = `t${Date.now()}`
+const email = (k: string) => `${k}.${tag}@test.example`
+
+let hr: User, fin: User, fin2: User, it_: User
+const ids: Record<string, string> = {}
+
+async function steps(runId: string) {
+  const s = await db.workflowStep.findMany({ where: { runId }, orderBy: { position: 'asc' } })
+  return Object.fromEntries(s.map((x) => [x.key, x]))
+}
+async function act(runId: string, key: string, u: User, d: 'approve' | 'complete' | 'decline' | 'run' = 'approve') {
+  const s = (await steps(runId))[key]
+  return actOnStep(s.id, d, u)
+}
+
+run('workflows (database)', () => {
+  beforeAll(async () => {
+    const mk = async (k: string, dept: string, extra: object = {}) =>
+      (await db.employee.create({ data: { name: `${k} ${tag}`, email: email(k), title: 'Tester', department: dept, country: 'Germany', hireType: 'EOR', status: 'ACTIVE', startDate: new Date('2025-01-01'), ...extra } })).id
+    ids.mgr = await mk('mgr', `Dept${tag}`)
+    ids.emp = await mk('emp', `Dept${tag}`, { managerId: ids.mgr, salaryAmount: 5000, salaryCurrency: 'EUR' })
+    const user = async (k: string, role: 'ADMIN' | 'MANAGER' | 'EMPLOYEE', grants: string[], employeeId?: string) => {
+      const u = await db.user.create({ data: { email: email(`u${k}`), name: `User ${k}`, role, grants, passwordHash: 'x', employeeId } })
+      return { id: u.id, name: u.name, role: u.role, grants: u.grants, employeeId: u.employeeId } as User
+    }
+    hr = await user('hr', 'MANAGER', ['people.offboard'], ids.mgr)
+    fin = await user('fin', 'MANAGER', ['finance.approve', 'finance.pay'])
+    fin2 = await user('fin2', 'MANAGER', ['finance.approve', 'finance.pay'])
+    it_ = await user('it', 'MANAGER', ['it.manage', 'it.approve'])
+    ids.app = (await db.softwareApp.create({ data: { name: `Chat ${tag}`, category: 'Chat', defaultFor: [`Dept${tag}`] } })).id
+    ids.secret = (await db.softwareApp.create({ data: { name: `Admin ${tag}`, category: 'Infra', defaultFor: [], sensitive: true } })).id
+    ids.laptop = (await db.asset.create({ data: { tag: `LT-${tag}`, kind: 'LAPTOP', model: 'Test laptop', status: 'IN_STOCK', createdAt: new Date('2000-01-01') } })).id
+  })
+
+  afterAll(async () => {
+    const people = [ids.emp, ids.mgr, ids.hire].filter(Boolean)
+    const runWhere = { OR: [{ employeeId: { in: people } }, { subjectId: { in: [ids.vendor, ids.bill, ids.claim, ids.app, ids.secret].filter(Boolean) } }] }
+    const runIds = (await db.workflowRun.findMany({ where: runWhere, select: { id: true } })).map((r) => r.id)
+    await db.auditEvent.deleteMany({ where: { entityId: { in: runIds } } })
+    await db.workflowRun.deleteMany({ where: runWhere })
+    await db.auditEvent.deleteMany({ where: { OR: [{ entityId: { in: [...people, ids.vendor, ids.bill, ids.claim, ids.app, ids.secret].filter(Boolean) } }, { actorName: { startsWith: 'User ' } }] } })
+    await db.user.deleteMany({ where: { email: { endsWith: `${tag}@test.example` } } })
+    await db.asset.deleteMany({ where: { tag: `LT-${tag}` } })
+    await db.ledgerEntry.deleteMany({ where: { sourceId: ids.bill ?? '-' } })
+    if (ids.vendor) await db.vendor.delete({ where: { id: ids.vendor } })
+    await db.softwareApp.deleteMany({ where: { id: { in: [ids.app, ids.secret] } } })
+    await db.employee.deleteMany({ where: { id: { in: people } } })
+    await db.$disconnect()
+  })
+
+  it('onboards a hire across HR, finance and IT', async () => {
+    const start = new Date(todayUtc().getTime() + 10 * 86_400_000)
+    ids.hire = (await db.employee.create({ data: { name: `Hire ${tag}`, email: email('hire'), title: 'Engineer', department: `Dept${tag}`, country: 'Spain', hireType: 'EOR', status: 'INVITED', startDate: start, managerId: ids.mgr, salaryAmount: 4000, salaryCurrency: 'EUR' } })).id
+    const r = (await emit({ type: 'employee.hired', employeeId: ids.hire }, { id: hr.id, name: hr.name }))!
+    let s = await steps(r.id)
+    expect(s.record.status).toBe('DONE')
+    expect(s.accounts.status).toBe('DONE')
+    expect(s.laptop.note).toContain(`LT-${tag}`)
+    expect(s.payroll.status).toBe('WAITING')
+    expect((await db.employee.findUnique({ where: { id: ids.hire } }))!.status).toBe('ONBOARDING')
+    expect(await db.appAccess.count({ where: { employeeId: ids.hire, appId: ids.app, status: 'ACTIVE' } })).toBe(1)
+
+    // HR can't approve pay; finance can.
+    expect(await act(r.id, 'payroll', hr)).toHaveProperty('error')
+    expect(await act(r.id, 'payroll', fin)).toEqual({ ok: true })
+    expect(await act(r.id, 'contract', hr, 'complete')).toEqual({ ok: true })
+    expect(await act(r.id, 'welcome', hr, 'complete')).toEqual({ ok: true })
+    expect(await act(r.id, 'ship', it_, 'complete')).toEqual({ ok: true })
+    s = await steps(r.id)
+    expect(s.payroll_add.status).toBe('DONE')
+    expect(s.activate.status).toBe('WAITING') // scheduled for the start date
+    expect(s.activate.note).toMatch(/^Scheduled/)
+    expect((await db.asset.findUnique({ where: { id: ids.laptop } }))!.status).toBe('ASSIGNED')
+    // Run the scheduled step now, as IT/HR could.
+    expect(await act(r.id, 'activate', hr, 'run')).toEqual({ ok: true })
+    expect((await db.workflowRun.findUnique({ where: { id: r.id } }))!.status).toBe('COMPLETED')
+    expect((await db.employee.findUnique({ where: { id: ids.hire } }))!.status).toBe('ACTIVE')
+  })
+
+  it('offboards: revokes access on the last day and collects equipment', async () => {
+    const login = await db.user.create({ data: { email: email('hirelogin'), name: 'User hire', passwordHash: 'x', employeeId: ids.hire } })
+    const r = (await emit({ type: 'employee.leaving', employeeId: ids.hire, lastDay: toDateOnly(todayUtc()), reason: 'Test' }, { id: hr.id, name: hr.name }))!
+    await sweepDue()
+    let s = await steps(r.id)
+    expect(s.access.status).toBe('DONE')
+    expect((await db.user.findUnique({ where: { id: login.id } }))!.disabled).toBe(true)
+    expect(await db.appAccess.count({ where: { employeeId: ids.hire, status: 'ACTIVE' } })).toBe(0)
+    expect((await db.asset.findUnique({ where: { id: ids.laptop } }))!.status).toBe('RETURN_PENDING')
+    await act(r.id, 'final_pay', fin)
+    await act(r.id, 'exit', hr, 'complete')
+    await act(r.id, 'returned', it_, 'complete')
+    s = await steps(r.id)
+    expect(s.close.status).toBe('DONE')
+    expect((await db.employee.findUnique({ where: { id: ids.hire } }))!.status).toBe('OFFBOARDED')
+    expect((await db.asset.findUnique({ where: { id: ids.laptop } }))!).toMatchObject({ status: 'IN_STOCK', employeeId: null })
+  })
+
+  it('routes expenses to the manager and stops people approving their own', async () => {
+    const empUser = await db.user.create({ data: { email: email('empuser'), name: 'User emp', passwordHash: 'x', employeeId: ids.emp, grants: ['finance.approve'] } })
+    const me: User = { id: empUser.id, name: empUser.name, role: 'EMPLOYEE', grants: empUser.grants, employeeId: ids.emp }
+    const c = await db.expenseClaim.create({ data: { employeeId: ids.emp, category: 'Meals', description: 'Lunch', amount: 40, currency: 'USD', amountUsd: 40, spentOn: todayUtc() } })
+    ids.claim = c.id
+    const r = (await emit({ type: 'expense.submitted', claimId: c.id }, { id: me.id, name: me.name }))!
+    expect((await steps(r.id)).finance.status).toBe('SKIPPED')
+    expect(await act(r.id, 'manager', me)).toEqual({ error: 'You can’t approve your own request.' })
+    expect(await act(r.id, 'manager', hr)).toEqual({ ok: true }) // hr's user is the employee's manager
+    expect((await db.expenseClaim.findUnique({ where: { id: c.id } }))!.status).toBe('APPROVED')
+  })
+
+  it('holds vendor payments until a second person verifies bank details', async () => {
+    const v = await db.vendor.create({ data: { name: `Vendor ${tag}`, account: 'Professional services', bankLast4: '1111', bankVerified: true } })
+    ids.vendor = v.id
+    const bank = (await emit({ type: 'vendor.bank_change_requested', vendorId: v.id, last4: '2222' }, { id: fin.id, name: fin.name }))!
+    const b = await db.bill.create({ data: { vendorId: v.id, number: `B-${tag}`, description: 'Advice', amountUsd: 500, dueDate: todayUtc() } })
+    ids.bill = b.id
+    const pay = (await emit({ type: 'bill.received', billId: b.id }, { id: fin.id, name: fin.name }))!
+    expect((await steps(pay.id)).check.status).toBe('WAITING') // vendor unverified
+
+    await act(bank.id, 'callback', fin, 'complete')
+    expect(await act(bank.id, 'approve', fin)).toEqual({ error: 'You started this, so someone else has to approve it.' })
+    expect(await act(bank.id, 'approve', fin2)).toEqual({ ok: true })
+    expect((await db.vendor.findUnique({ where: { id: v.id } }))!).toMatchObject({ bankLast4: '2222', bankVerified: true })
+
+    expect(await act(pay.id, 'check', fin, 'run')).toEqual({ ok: true })
+    expect(await act(pay.id, 'approve', fin)).toEqual({ ok: true })
+    expect(await act(pay.id, 'release', fin)).toHaveProperty('error') // four eyes: fin started it
+    expect(await act(pay.id, 'release', fin2)).toEqual({ ok: true })
+    expect((await db.bill.findUnique({ where: { id: b.id } }))!.status).toBe('PAID')
+    expect(await db.ledgerEntry.count({ where: { sourceId: b.id } })).toBe(1)
+  })
+
+  it('grants standard apps straight away and sends sensitive ones for approval', async () => {
+    const empUser: User = { id: 'x', name: 'User emp2', role: 'EMPLOYEE', grants: [], employeeId: ids.emp }
+    await db.appAccess.deleteMany({ where: { employeeId: ids.emp } })
+    const std = (await emit({ type: 'access.requested', employeeId: ids.emp, appId: ids.app }, empUser))!
+    expect((await db.workflowRun.findUnique({ where: { id: std.id } }))!.status).toBe('COMPLETED')
+    const sens = (await emit({ type: 'access.requested', employeeId: ids.emp, appId: ids.secret }, empUser))!
+    expect((await steps(sens.id)).approve.status).toBe('WAITING')
+    expect(await act(sens.id, 'approve', fin)).toHaveProperty('error')
+    expect(await act(sens.id, 'approve', it_, 'decline')).toEqual({ ok: true })
+    expect(await db.appAccess.count({ where: { employeeId: ids.emp, appId: ids.secret } })).toBe(0)
+  })
+})

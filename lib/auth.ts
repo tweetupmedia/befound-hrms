@@ -6,6 +6,7 @@ import { randomBytes, createHash } from 'node:crypto'
 import bcrypt from 'bcryptjs'
 import type { Role } from '@prisma/client'
 import { db } from './db'
+import { has, type Permission } from './permissions'
 
 const COOKIE = 'bf_session'
 const TTL_MS = 1000 * 60 * 60 * 24 * 14 // 14 days
@@ -41,9 +42,9 @@ export const getUser = cache(async () => {
   if (!token) return null
   const s = await db.session.findUnique({
     where: { id: hashToken(token) },
-    include: { user: { select: { id: true, name: true, email: true, role: true, employeeId: true } } },
+    include: { user: { select: { id: true, name: true, email: true, role: true, employeeId: true, grants: true, disabled: true } } },
   })
-  if (!s || s.expiresAt < new Date()) return null
+  if (!s || s.expiresAt < new Date() || s.user.disabled) return null
   return s.user
 })
 
@@ -61,5 +62,11 @@ export const can = (u: SessionUser, min: Role) => RANK[u.role] >= RANK[min]
 export async function requireRole(min: Role): Promise<SessionUser> {
   const u = await requireUser()
   if (!can(u, min)) redirect('/?denied=1')
+  return u
+}
+
+export async function requirePermission(p: Permission): Promise<SessionUser> {
+  const u = await requireUser()
+  if (!has(u, p)) redirect('/?denied=1')
   return u
 }

@@ -66,6 +66,10 @@ model User {
   role         Role      @default(EMPLOYEE)
   employee     Employee? @relation(fields: [employeeId], references: [id], onDelete: SetNull)
   employeeId   String?   @unique
+  /// Extra permissions on top of the role, e.g. "finance.approve" (see lib/permissions.ts).
+  grants       String[]  @default([])
+  /// Disabled logins can't sign in (set when someone is offboarded).
+  disabled     Boolean   @default(false)
   sessions     Session[]
   agentChats   AgentConversation[]
   createdAt    DateTime  @default(now())
@@ -99,6 +103,10 @@ model Employee {
   user           User?
   leave          LeaveRequest[]
   documents      Document[]
+  workflows      WorkflowRun[]
+  expenses       ExpenseClaim[]
+  assets         Asset[]
+  appAccess      AppAccess[]
   createdAt      DateTime        @default(now())
   updatedAt      DateTime        @updatedAt
 }
@@ -190,4 +198,267 @@ model AgentConversation {
   updatedAt DateTime @updatedAt
 
   @@index([userId, updatedAt])
+}
+
+/* ------------------------------------------------------------------ */
+/* Shared foundation: audit trail and workflow engine                  */
+/* ------------------------------------------------------------------ */
+
+enum Area {
+  HR
+  FINANCE
+  IT
+}
+
+/// Append-only record of who did what. Written by lib/audit.ts.
+model AuditEvent {
+  id         String   @id @default(cuid())
+  at         DateTime @default(now())
+  actorId    String?
+  actorName  String
+  action     String
+  area       Area?
+  entityType String
+  entityId   String
+  summary    String
+  data       Json?
+
+  @@index([at])
+  @@index([entityType, entityId])
+}
+
+enum WorkflowKind {
+  ONBOARDING
+  OFFBOARDING
+  ROLE_CHANGE
+  PAY_CHANGE
+  EXPENSE
+  ACCESS_REQUEST
+  VENDOR_BANK_CHANGE
+  BILL_PAYMENT
+}
+
+enum RunStatus {
+  RUNNING
+  COMPLETED
+  DECLINED
+  CANCELLED
+}
+
+enum StepMode {
+  AUTO
+  APPROVAL
+  TASK
+}
+
+enum StepStatus {
+  PENDING
+  WAITING
+  DONE
+  SKIPPED
+  DECLINED
+  FAILED
+}
+
+/// One run of a workflow defined in lib/workflow/definitions.ts, started by an event.
+model WorkflowRun {
+  id          String         @id @default(cuid())
+  kind        WorkflowKind
+  title       String
+  status      RunStatus      @default(RUNNING)
+  subjectType String
+  subjectId   String
+  employee    Employee?      @relation(fields: [employeeId], references: [id], onDelete: SetNull)
+  employeeId  String?
+  data        Json           @default("{}")
+  startedBy   String
+  startedById String?
+  steps       WorkflowStep[]
+  createdAt   DateTime       @default(now())
+  completedAt DateTime?
+
+  @@index([status])
+  @@index([subjectType, subjectId])
+}
+
+model WorkflowStep {
+  id          String     @id @default(cuid())
+  run         WorkflowRun @relation(fields: [runId], references: [id], onDelete: Cascade)
+  runId       String
+  key         String
+  position    Int
+  title       String
+  area        Area
+  mode        StepMode
+  status      StepStatus @default(PENDING)
+  after       String[]
+  /// Permission needed to act on it, or "manager" for the subject's manager.
+  approver    String?
+  /// The person who started the run can't act on this step if someone else can.
+  fourEyes    Boolean    @default(false)
+  /// Automatic steps wait until this date; tasks are due then.
+  dueDate     DateTime?  @db.Date
+  note        String?
+  decidedBy   String?
+  decidedById String?
+  decidedAt   DateTime?
+
+  @@unique([runId, key])
+  @@index([status])
+}
+
+/* ------------------------------------------------------------------ */
+/* Finance                                                             */
+/* ------------------------------------------------------------------ */
+
+enum ExpenseStatus {
+  SUBMITTED
+  APPROVED
+  REJECTED
+  REIMBURSED
+}
+
+model ExpenseClaim {
+  id            String        @id @default(cuid())
+  employee      Employee      @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  employeeId    String
+  category      String
+  description   String
+  amount        Decimal       @db.Decimal(14, 2)
+  currency      String        @db.Char(3)
+  amountUsd     Decimal       @db.Decimal(14, 2)
+  spentOn       DateTime      @db.Date
+  status        ExpenseStatus @default(SUBMITTED)
+  overPolicy    Boolean       @default(false)
+  /// Payroll period (YYYY-MM) it is reimbursed in.
+  payrollPeriod String?
+  createdAt     DateTime      @default(now())
+
+  @@index([status])
+}
+
+model Vendor {
+  id               String   @id @default(cuid())
+  name             String   @unique
+  email            String?
+  /// Ledger account its bills are booked to.
+  account          String
+  bankLast4        String?
+  bankVerified     Boolean  @default(false)
+  pendingBankLast4 String?
+  bills            Bill[]
+  createdAt        DateTime @default(now())
+}
+
+enum BillStatus {
+  RECEIVED
+  APPROVED
+  PAID
+  REJECTED
+}
+
+model Bill {
+  id          String     @id @default(cuid())
+  vendor      Vendor     @relation(fields: [vendorId], references: [id], onDelete: Cascade)
+  vendorId    String
+  number      String
+  description String
+  amountUsd   Decimal    @db.Decimal(14, 2)
+  dueDate     DateTime   @db.Date
+  status      BillStatus @default(RECEIVED)
+  paidAt      DateTime?
+  createdAt   DateTime   @default(now())
+
+  @@unique([vendorId, number])
+}
+
+/// Double-entry journal. Posted automatically when money moves.
+model LedgerEntry {
+  id         String   @id @default(cuid())
+  date       DateTime @db.Date
+  debit      String
+  credit     String
+  amountUsd  Decimal  @db.Decimal(14, 2)
+  memo       String
+  sourceType String
+  sourceId   String
+  createdAt  DateTime @default(now())
+
+  @@index([date])
+}
+
+model Budget {
+  id         String  @id @default(cuid())
+  department String
+  year       Int
+  amountUsd  Decimal @db.Decimal(14, 2)
+
+  @@unique([department, year])
+}
+
+/* ------------------------------------------------------------------ */
+/* IT                                                                  */
+/* ------------------------------------------------------------------ */
+
+enum AssetKind {
+  LAPTOP
+  MONITOR
+  PHONE
+  OTHER
+}
+
+enum AssetStatus {
+  IN_STOCK
+  SHIPPING
+  ASSIGNED
+  RETURN_PENDING
+  RETIRED
+}
+
+model Asset {
+  id         String      @id @default(cuid())
+  tag        String      @unique
+  kind       AssetKind
+  model      String
+  serial     String?
+  costUsd    Decimal?    @db.Decimal(14, 2)
+  status     AssetStatus @default(IN_STOCK)
+  employee   Employee?   @relation(fields: [employeeId], references: [id], onDelete: SetNull)
+  employeeId String?
+  createdAt  DateTime    @default(now())
+  updatedAt  DateTime    @updatedAt
+}
+
+model SoftwareApp {
+  id          String      @id @default(cuid())
+  name        String      @unique
+  category    String
+  seatCostUsd Decimal     @default(0) @db.Decimal(10, 2)
+  /// Departments that get it automatically; "*" means everyone.
+  defaultFor  String[]
+  /// Admin or sensitive access always needs an approval.
+  sensitive   Boolean     @default(false)
+  access      AppAccess[]
+  createdAt   DateTime    @default(now())
+}
+
+enum AccessStatus {
+  REQUESTED
+  ACTIVE
+  REVOKED
+}
+
+model AppAccess {
+  id         String       @id @default(cuid())
+  app        SoftwareApp  @relation(fields: [appId], references: [id], onDelete: Cascade)
+  appId      String
+  employee   Employee     @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  employeeId String
+  status     AccessStatus @default(REQUESTED)
+  reason     String?
+  grantedBy  String?
+  grantedAt  DateTime?
+  revokedAt  DateTime?
+
+  @@unique([appId, employeeId])
 }

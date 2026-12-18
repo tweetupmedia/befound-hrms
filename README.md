@@ -22,6 +22,30 @@ Befound's in-house HR, payroll and EOR operations platform.
 
 Sidebar items under `/m/...` (benefits, ATS, compensation, IT and so on) are placeholders for the next modules.
 
+## One platform for HR, finance and IT
+
+Everything sits on one shared foundation instead of separate modules:
+
+- **One record.** People, pay, devices, app accounts, expenses and bills all hang off the same employee and org data.
+- **One login and permission system** (`lib/permissions.ts`). Roles give the basics; admins can grant extra permissions (finance approver, payroll releaser, IT owner, audit reader) under Admin › Access and permissions.
+- **One audit trail** (`lib/audit.ts`, Admin › Audit log). Every change to people, money and access, and every workflow step, is recorded.
+- **One workflow engine** (`lib/workflow/`). Business events (`lib/events.ts`) start workflows whose steps belong to HR, finance or IT. Rule-based steps run automatically; money, access and final decisions wait for a named person under **Approvals**.
+
+| Event | What happens |
+| --- | --- |
+| New hire | HR record opened, contract and first-week tasks for HR, finance approves pay, added to payroll, standard app accounts created, laptop reserved and shipped, marked active on the start date |
+| Offboarding | Reports moved, finance approves final pay, exit conversation, on the last day app access and the login are revoked, equipment return requested and confirmed, removed from payroll |
+| Team change | New department's standard apps added, IT reviews leftover access |
+| Pay change | Never applied directly: a finance approver (not the requester) approves, then payroll updates |
+| Expense | Policy check, manager approves, finance too if over the limit, reimbursed with the next payroll |
+| Vendor bank details | Payments held, call-back task, second-person approval |
+| Bill | Duplicate and vendor check, finance approves, a second person releases payment, posted to the ledger |
+| Access request | Standard apps granted at once, sensitive ones need IT approval |
+
+Finance pages: Expenses, Bills and vendors, Budgets (run-rate cost per department vs budget), General ledger (posted automatically when payroll, bills and invoices are paid). IT pages: Apps and access, Devices.
+
+Four-eyes rule: on pay changes, vendor bank changes and payment release, the person who started it can't approve it if anyone else has the permission. Currency conversion uses fixed planning rates in `lib/money.ts`; connect a rates feed before using totals for real payments.
+
 ## HR director assistant
 
 `/assistant` is a chat with an AI HR director built on the Claude API (`claude-opus-5-5`, adaptive thinking, medium effort). It works on the app's own data through 21 tools in `lib/agent/tools.ts`:
@@ -49,6 +73,7 @@ Sample logins after seeding (password `befound-demo`, or `SEED_PASSWORD` if set)
 
 - `admin@befound.example`: Admin
 - `amara@befound.example`: Manager
+- `priya@befound.example`: Manager with finance approver permissions
 - `diego@befound.example`: Employee
 
 ## Deploy

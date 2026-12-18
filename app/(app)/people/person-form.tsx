@@ -36,7 +36,7 @@ export function PersonForm({ person, managers, showPay }: { person?: Person; man
         <div className="f"><label htmlFor="startDate">Start date</label><input id="startDate" name="startDate" type="date" required defaultValue={v?.startDate} /></div>
         <div className="f"><label htmlFor="status">Status</label>
           <select id="status" name="status" defaultValue={v?.status ?? 'INVITED'}>
-            <option value="INVITED">Invited</option><option value="ONBOARDING">Onboarding</option><option value="ACTIVE">Active</option><option value="OFFBOARDED">Offboarded</option>
+            <option value="INVITED">Invited</option><option value="ONBOARDING">Onboarding</option><option value="ACTIVE">Active</option>{v?.status === 'OFFBOARDED' ? <option value="OFFBOARDED">Offboarded</option> : null}
           </select></div>
       </div>
       <div className="f"><label htmlFor="managerId">Manager</label>
@@ -46,7 +46,7 @@ export function PersonForm({ person, managers, showPay }: { person?: Person; man
         </select></div>
       {showPay ? (
         <div className="two">
-          <div className="f"><label htmlFor="salaryAmount">Monthly salary</label><input id="salaryAmount" name="salaryAmount" inputMode="decimal" defaultValue={v?.salaryAmount ?? ''} /></div>
+          <div className="f"><label htmlFor="salaryAmount">Monthly salary{v ? ' (changes go to finance for approval)' : ''}</label><input id="salaryAmount" name="salaryAmount" inputMode="decimal" defaultValue={v?.salaryAmount ?? ''} /></div>
           <div className="f"><label htmlFor="salaryCurrency">Currency</label><input id="salaryCurrency" name="salaryCurrency" maxLength={3} placeholder="EUR" defaultValue={v?.salaryCurrency ?? ''} /></div>
         </div>
       ) : null}
