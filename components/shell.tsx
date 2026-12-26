@@ -1,5 +1,6 @@
 'use client'
 
+import { AnimatedLogo } from './animated-logo'
 import Link from 'next/link'
 import { usePathname, useRouter } from 'next/navigation'
 import { useEffect, useRef, useState } from 'react'
@@ -62,8 +63,7 @@ export function Shell({
       <header className="top">
         <button className="menu-btn" aria-label="Open menu" onClick={() => setDrawer((d) => !d)}><Icon name="menu" /></button>
         <Link className="logo" href="/" aria-label="Befound home">
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img src="/logo-black.png" alt="befound" />
+          <AnimatedLogo size={52} />
         </Link>
         <div className="search">
           <Icon name="search" />
