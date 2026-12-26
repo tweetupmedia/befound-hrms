@@ -63,7 +63,7 @@ export function Shell({
       <header className="top">
         <button className="menu-btn" aria-label="Open menu" onClick={() => setDrawer((d) => !d)}><Icon name="menu" /></button>
         <Link className="logo" href="/" aria-label="Befound home">
-          <AnimatedLogo size={52} loop />
+          <AnimatedLogo size={52} />
         </Link>
         <div className="search">
           <Icon name="search" />

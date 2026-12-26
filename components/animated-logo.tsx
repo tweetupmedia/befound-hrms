@@ -1,19 +1,17 @@
 /**
- * The Befound wordmark building itself letter by letter.
- * - Default: plays once and holds on the full logo (sign-in and setup pages).
- * - `loop`: repeats the whole animation (build, hold, fade) for the app bar.
+ * The Befound wordmark building itself letter by letter, then fading and starting again, forever.
  * People who prefer reduced motion get the still logo instead.
  * The video is black on white, so `multiply` lets it sit on any light background.
  */
-export function AnimatedLogo({ size = 132, loop = false }: { size?: number; loop?: boolean }) {
+export function AnimatedLogo({ size = 132 }: { size?: number }) {
   return (
-    <div className={loop ? 'logo-anim loop' : 'logo-anim'} style={{ width: size, height: size }} role="img" aria-label="befound">
+    <div className="logo-anim" style={{ width: size, height: size }} role="img" aria-label="befound">
       <video
-        src={loop ? '/logo-loop.mp4' : '/logo-animation.mp4'}
+        src="/logo-loop.mp4"
         poster="/logo-stacked-black.png"
         autoPlay
         muted
-        loop={loop}
+        loop
         playsInline
         preload="auto"
         aria-hidden="true"

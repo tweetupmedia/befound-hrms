@@ -346,7 +346,7 @@ td[data-l="Date"],td[data-l="When"],td[data-l="Amount"],td[data-l="Due"]{white-s
 @media(max-width:1100px){.grid.wide{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:600px){td[data-l]{white-space:normal}}
 
-/* Animated logo: sign-in and setup play it once, the app bar loops it. */
+/* Animated logo: loops everywhere it appears (sign-in, setup, app bar). */
 .logo-anim{position:relative;margin:0 0 14px -6px}
 .logo-anim video,.logo-anim img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;mix-blend-mode:multiply}
 .logo-anim img{display:none;margin:0}
